@@ -7,8 +7,98 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
+
+type agyStatusQuota struct {
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetInSeconds    *float64 `json:"reset_in_seconds"`
+}
+
+type agyUsageFile struct {
+	Quota      map[string]agyStatusQuota `json:"quota"`
+	ObservedAt time.Time                 `json:"observed_at"`
+}
+
+func agyUsageFilePath() string {
+	dir := strings.TrimSpace(os.Getenv("HERDR_PLUGIN_STATE_DIR"))
+	if dir == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(h, ".local", "state", "herdr", "plugins", "permgps.telegram-agents")
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "agy-usage.json")
+}
+
+// agyQuotaFromFile reads agy-usage.json (written by an agy statusline hook)
+// and formats buckets as "🔑 gemini-5h: 74% (32m) | gemini-weekly: 19% (13h30m)".
+func agyQuotaFromFile(now time.Time) string {
+	p := agyUsageFilePath()
+	if p == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	var f agyUsageFile
+	if json.Unmarshal(raw, &f) != nil || len(f.Quota) == 0 {
+		return ""
+	}
+	if !f.ObservedAt.IsZero() && now.Sub(f.ObservedAt) > 2*time.Hour {
+		return ""
+	}
+	keys := make([]string, 0, len(f.Quota))
+	for k := range f.Quota {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		info := f.Quota[k]
+		if info.RemainingFraction == nil {
+			continue
+		}
+		usedPct := int((1.0-*info.RemainingFraction)*100 + 0.5)
+		if usedPct < 0 {
+			usedPct = 0
+		}
+		entry := fmt.Sprintf("%s: %d%%", k, usedPct)
+		if info.ResetInSeconds != nil {
+			entry += " (" + formatAgyDuration(int(*info.ResetInSeconds)) + ")"
+		}
+		parts = append(parts, entry)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "🔑 " + strings.Join(parts, " | ")
+}
+
+func formatAgyDuration(seconds int) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	days := seconds / 86400
+	rem := seconds % 86400
+	hours := rem / 3600
+	mins := (rem % 3600) / 60
+	if days > 0 {
+		return fmt.Sprintf("%dd%dh", days, hours)
+	}
+	if hours > 0 {
+		return fmt.Sprintf("%dh%dm", hours, mins)
+	}
+	if mins > 0 || seconds == 0 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	return "<1m"
+}
 
 type agyUsageLine struct {
 	Type         string `json:"type"`
@@ -17,10 +107,13 @@ type agyUsageLine struct {
 	OutputTokens int64  `json:"output_tokens"`
 }
 
-// AgyTokenFooter scans recent Antigravity transcripts (modified within 7 days)
-// and returns a compact rolling 5h / 7d token summary (e.g.
-// "🔑 Agy 5h 142k · 7d 1.8M tokens"), or "" when no recent usage is found.
+// AgyTokenFooter returns the exact agy quota percentages from agy-usage.json
+// when available, falling back to a rolling 5h / 7d token summary from recent
+// Antigravity transcripts.
 func AgyTokenFooter(now time.Time) string {
+	if s := agyQuotaFromFile(now); s != "" {
+		return s
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
