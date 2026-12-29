@@ -22,18 +22,28 @@ var (
 	mdFence     = regexp.MustCompile("^\\s{0,3}(`{3,}|~{3,})(.*)$")
 	mdTableRule = regexp.MustCompile(`^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$`)
 	mdHeading   = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$`)
-	mdBullet    = regexp.MustCompile(`^(\s*)[-*+][ \t]+`)
-	mdQuote     = regexp.MustCompile(`^\s{0,3}&gt;[ \t]?`)
-	mdRule      = regexp.MustCompile(`^\s{0,3}[-*_](?:[ \t]*[-*_]){2,}[ \t]*$`)
-	mdCode      = regexp.MustCompile("`([^`\n]+)`")
-	mdLink      = regexp.MustCompile(`\[([^\]\n]*)\]\(([^)\s]+)\)`)
-	mdBoldItal  = regexp.MustCompile(`\*\*\*([^*\n]+?)\*\*\*`)
-	mdBold      = regexp.MustCompile(`(?s)\*\*(.+?)\*\*`)
-	mdBoldAlt   = regexp.MustCompile(`(?s)(^|[^\pL\pN_])__(.+?)__([^\pL\pN_]|$)`)
-	mdItalic    = regexp.MustCompile(`(^|[^\pL\pN_*])\*([^*\n<>]+?)\*([^\pL\pN_*]|$)`)
-	mdItalicAlt = regexp.MustCompile(`(^|[^\pL\pN_])_([^_\n<>]+?)_([^\pL\pN_]|$)`)
-	mdStrike    = regexp.MustCompile(`(?s)~~(.+?)~~`)
+	mdBullet     = regexp.MustCompile(`^(\s*)[-*+][ \t]+`)
+	mdTaskDone   = regexp.MustCompile(`^(\s*)[-*+][ \t]+\[[xX]\][ \t]+`)
+	mdTaskTodo   = regexp.MustCompile(`^(\s*)[-*+][ \t]+\[ \][ \t]+`)
+	mdQuote      = regexp.MustCompile(`^\s{0,3}&gt;[ \t]?`)
+	mdRule       = regexp.MustCompile(`^\s{0,3}[-*_](?:[ \t]*[-*_]){2,}[ \t]*$`)
+	mdCode2      = regexp.MustCompile("``([^\n]+?)``")
+	mdCode       = regexp.MustCompile("`([^`\n]+)`")
+	mdMathBlock  = regexp.MustCompile(`(?s)\$\$([^$]+?)\$\$`)
+	mdMathBracket = regexp.MustCompile(`(?s)\\\[(.+?)\\\]`)
+	mdMathInline = regexp.MustCompile(`\$([^\s$][^$\n]*?[^\s$]|[^\s$])\$`)
+	mdMathParen  = regexp.MustCompile(`\\\(([^\n]+?)\\\)`)
+	mdLink       = regexp.MustCompile(`\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)`)
+	mdBoldItal   = regexp.MustCompile(`\*\*\*([^*\n<>]+?)\*\*\*`)
+	mdBold       = regexp.MustCompile(`(?s)\*\*([^<>]+?)\*\*`)
+	mdBoldAlt    = regexp.MustCompile(`(?s)(^|[^\pL\pN_])__([^<>]+?)__([^\pL\pN_]|$)`)
+	mdItalic     = regexp.MustCompile(`(^|[^\pL\pN_*])\*([^*\n<>]+?)\*([^\pL\pN_*]|$)`)
+	mdItalicAlt  = regexp.MustCompile(`(^|[^\pL\pN_])_([^_\n<>]+?)_([^\pL\pN_]|$)`)
+	mdStrike     = regexp.MustCompile(`(?s)~~([^<>]+?)~~`)
+	mdSpoiler    = regexp.MustCompile(`\|\|([^<>|\n]+?)\|\|`)
 	mdStash     = regexp.MustCompile("\x00(\\d+)\x00")
+	mdHTMLStash = regexp.MustCompile("\x01(\\d+)\x01")
+	mdBoldTag   = regexp.MustCompile(`</?b>`)
 	mdLang      = regexp.MustCompile(`^[A-Za-z0-9_+#.-]+$`)
 	mdHost      = regexp.MustCompile(`^(?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+$|^\[[0-9A-Fa-f:.]+\]$`)
 )
@@ -126,11 +136,16 @@ func mdBlocks(text string) []mdBlock {
 // renderInline renders prose: inline code is stashed first so escaping and
 // emphasis never touch it, then the text is escaped, then line-level
 // structure (rules, headings, quotes, bullets) and inline emphasis are
-// applied, and the code spans are put back as <code>.
+// applied, and the code spans and links are put back.
 func renderInline(text string) string {
-	// NUL is the placeholder delimiter; a reply carrying one would collide.
+	// NUL and SOH are placeholder delimiters; a reply carrying them would collide.
 	text = strings.ReplaceAll(text, "\x00", "")
+	text = strings.ReplaceAll(text, "\x01", "")
 	var stash []string
+	text = mdCode2.ReplaceAllStringFunc(text, func(m string) string {
+		stash = append(stash, strings.TrimSpace(m[2:len(m)-2]))
+		return "\x00" + strconv.Itoa(len(stash)-1) + "\x00"
+	})
 	text = mdCode.ReplaceAllStringFunc(text, func(m string) string {
 		stash = append(stash, m[1:len(m)-1])
 		return "\x00" + strconv.Itoa(len(stash)-1) + "\x00"
@@ -138,6 +153,7 @@ func renderInline(text string) string {
 	text = htmlEscaper.Replace(text)
 
 	lines := strings.Split(text, "\n")
+	headingLine := make([]bool, len(lines))
 	for i, ln := range lines {
 		switch {
 		case mdRule.MatchString(ln):
@@ -145,23 +161,83 @@ func renderInline(text string) string {
 		case mdHeading.MatchString(ln):
 			head := mdHeading.FindStringSubmatch(ln)[1]
 			lines[i] = "<b>" + strings.ReplaceAll(head, "**", "") + "</b>"
+			headingLine[i] = true
 		default:
 			ln = mdQuote.ReplaceAllString(ln, "│ ")
-			lines[i] = mdBullet.ReplaceAllString(ln, "${1}• ")
+			switch {
+			case mdTaskDone.MatchString(ln):
+				lines[i] = mdTaskDone.ReplaceAllString(ln, "${1}☑ ")
+			case mdTaskTodo.MatchString(ln):
+				lines[i] = mdTaskTodo.ReplaceAllString(ln, "${1}☐ ")
+			default:
+				lines[i] = mdBullet.ReplaceAllString(ln, "${1}• ")
+			}
 		}
 	}
 	text = strings.Join(lines, "\n")
 
+	// Stash rendered <a> anchors (and local file:// labels) so emphasis
+	// regexes never touch href attributes or filenames.
+	var htmlStash []string
+	stashHTML := func(s string) string {
+		htmlStash = append(htmlStash, s)
+		return "\x01" + strconv.Itoa(len(htmlStash)-1) + "\x01"
+	}
 	text = mdLink.ReplaceAllStringFunc(text, func(m string) string {
 		sm := mdLink.FindStringSubmatch(m)
-		return mdAnchor(m, sm[1], sm[2])
+		rendered := mdAnchor(m, sm[1], sm[2])
+		if rendered == m {
+			return m
+		}
+		return stashHTML(rendered)
+	})
+	// Stash LaTeX math ($...$ and $$...$$) rendered to readable Unicode so
+	// Telegram displays it cleanly and underscores inside math never trigger
+	// italic emphasis.
+	text = mdMathBlock.ReplaceAllStringFunc(text, func(m string) string {
+		inner := m[2 : len(m)-2]
+		return stashHTML("<code>" + renderMath(inner) + "</code>")
+	})
+	text = mdMathBracket.ReplaceAllStringFunc(text, func(m string) string {
+		inner := m[2 : len(m)-2]
+		return stashHTML("<code>" + renderMath(inner) + "</code>")
+	})
+	text = mdMathInline.ReplaceAllStringFunc(text, func(m string) string {
+		inner := m[1 : len(m)-1]
+		if !looksLikeMath(inner) {
+			return m
+		}
+		return stashHTML(renderMath(inner))
+	})
+	text = mdMathParen.ReplaceAllStringFunc(text, func(m string) string {
+		inner := m[2 : len(m)-2]
+		return stashHTML(renderMath(inner))
 	})
 	text = mdBoldItal.ReplaceAllString(text, "<b><i>$1</i></b>")
 	text = mdBold.ReplaceAllString(text, "<b>$1</b>")
-	text = mdBoldAlt.ReplaceAllString(text, "${1}<b>$2</b>$3")
-	text = mdItalic.ReplaceAllString(text, "${1}<i>$2</i>$3")
-	text = mdItalicAlt.ReplaceAllString(text, "${1}<i>$2</i>$3")
+	text = replaceAllOverlapping(mdBoldAlt, text, "${1}<b>$2</b>$3")
+	text = replaceAllOverlapping(mdItalic, text, "${1}<i>$2</i>$3")
+	text = replaceAllOverlapping(mdItalicAlt, text, "${1}<i>$2</i>$3")
 	text = mdStrike.ReplaceAllString(text, "<s>$1</s>")
+	text = mdSpoiler.ReplaceAllString(text, "<tg-spoiler>$1</tg-spoiler>")
+
+	// Strip any nested <b>/</b> introduced inside heading lines (e.g. from __bold__).
+	lines = strings.Split(text, "\n")
+	for i, isHeading := range headingLine {
+		if isHeading && i < len(lines) {
+			inner := strings.TrimPrefix(strings.TrimSuffix(lines[i], "</b>"), "<b>")
+			lines[i] = "<b>" + mdBoldTag.ReplaceAllString(inner, "") + "</b>"
+		}
+	}
+	text = strings.Join(lines, "\n")
+
+	text = mdHTMLStash.ReplaceAllStringFunc(text, func(m string) string {
+		n, err := strconv.Atoi(m[1 : len(m)-1])
+		if err != nil || n < 0 || n >= len(htmlStash) {
+			return m
+		}
+		return htmlStash[n]
+	})
 	return mdStash.ReplaceAllStringFunc(text, func(m string) string {
 		n, err := strconv.Atoi(m[1 : len(m)-1])
 		if err != nil || n < 0 || n >= len(stash) {
@@ -169,6 +245,19 @@ func renderInline(text string) string {
 		}
 		return "<code>" + htmlEscaper.Replace(stash[n]) + "</code>"
 	})
+}
+
+// replaceAllOverlapping applies re.ReplaceAllString until no more matches
+// remain, so adjacent emphasis spans that share a boundary character
+// (like "_a_ _b_") are both formatted.
+func replaceAllOverlapping(re *regexp.Regexp, s, repl string) string {
+	for {
+		next := re.ReplaceAllString(s, repl)
+		if next == s {
+			return s
+		}
+		s = next
+	}
 }
 
 // mdAnchor renders one [label](href) match, label and href already
@@ -179,7 +268,13 @@ func renderInline(text string) string {
 // reader always sees where the link goes.
 func mdAnchor(source, label, href string) string {
 	u, err := url.Parse(html.UnescapeString(href))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || !mdHost.MatchString(hostOnly(u)) {
+	if err != nil {
+		return source
+	}
+	if u.Scheme == "file" && label != "" {
+		return "<code>" + label + "</code>"
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || !mdHost.MatchString(hostOnly(u)) {
 		return source
 	}
 	host := htmlEscaper.Replace(u.Hostname())

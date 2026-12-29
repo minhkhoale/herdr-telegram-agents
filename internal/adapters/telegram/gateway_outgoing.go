@@ -53,9 +53,12 @@ func (g *Gateway) send(ctx context.Context, chatID int64, threadID int, out doma
 		limit -= utf16Len(footer) + 1
 	}
 	var parts []string
-	if markdown {
+	switch {
+	case markdown:
 		parts = splitMarkdown(out.Text, limit)
-	} else {
+	case out.HTML:
+		parts = chunkHTML(out.Text, limit)
+	default:
 		parts = chunk(out.Text, limit)
 	}
 	parts, droppedParts, droppedChars := capParts(parts, out.MaxParts)
@@ -74,11 +77,14 @@ func (g *Gateway) send(ctx context.Context, chatID int64, threadID int, out doma
 		case markdown:
 			body = renderMarkdown(part)
 		}
-		folded := out.Fold > 0 && strings.Count(part, "\n")+1 > out.Fold
 		partFooter := ""
 		if i == len(parts)-1 {
 			partFooter = footer
 		}
+		if strings.TrimSpace(body) == "" && partFooter == "" {
+			continue
+		}
+		folded := out.Fold > 0 && strings.Count(part, "\n")+1 > out.Fold
 		body = wrap(body, folded, partFooter)
 		params := &bot.SendMessageParams{
 			ChatID:              chatID,
@@ -207,8 +213,12 @@ func (g *Gateway) EditText(ctx context.Context, messageID int, text string, html
 
 func (g *Gateway) EditTextAt(ctx context.Context, address domain.MessageAddress, text string, html bool, buttons []domain.Button, guard domain.DispatchGuard) error {
 	if utf16Len(text) > textMax {
-		runes := []rune(text)
-		text = string(runes[:fitUTF16(runes, textMax-1)]) + "…"
+		if html {
+			text = truncateHTML(text, textMax)
+		} else {
+			runes := []rune(text)
+			text = string(runes[:fitUTF16(runes, textMax-1)]) + "…"
+		}
 	}
 	params := &bot.EditMessageTextParams{
 		ChatID:      address.ChatID,

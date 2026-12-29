@@ -138,3 +138,23 @@ func TestChunkCountsUTF16Units(t *testing.T) {
 		t.Errorf("%d parts, want at least 3 for %d astral runes", len(got), textMax)
 	}
 }
+
+func TestTruncateHTML(t *testing.T) {
+	if got := truncateHTML("<b>hello</b>", 20); got != "<b>hello</b>" {
+		t.Errorf("short HTML modified: %q", got)
+	}
+	if got, want := truncateHTML("<b>hello world</b>", 6), "<b>hello…</b>"; got != want {
+		t.Errorf("truncateHTML = %q, want %q", got, want)
+	}
+	if got, want := truncateHTML(`<a href="https://example.com">a &amp; b</a>`, 4), `<a href="https://example.com">a &amp;…</a>`; got != want {
+		t.Errorf("truncateHTML entity = %q, want %q", got, want)
+	}
+}
+
+func TestChunkHTML(t *testing.T) {
+	got := chunkHTML("<b>abcdef</b>", 4)
+	want := []string{"<b>abcd</b>", "<b>ef</b>"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("chunkHTML = %q, want %q", got, want)
+	}
+}

@@ -8,13 +8,13 @@ import (
 )
 
 // fuzzTag matches one tag in the rendered output.
-var fuzzTag = regexp.MustCompile(`<(/?)([a-z]+)([^<>]*)>`)
+var fuzzTag = regexp.MustCompile(`<(/?)([a-z-]+)([^<>]*)>`)
 
 // checkTelegramHTML reports why s is not well-formed in Telegram's HTML
 // subset: unknown tags, unbalanced nesting, a stray '<' or '>', or a link
 // that is not http(s).
 func checkTelegramHTML(s string) string {
-	allowed := map[string]bool{"b": true, "i": true, "s": true, "a": true, "code": true, "pre": true}
+	allowed := map[string]bool{"b": true, "i": true, "s": true, "a": true, "code": true, "pre": true, "tg-spoiler": true}
 	var stack []string
 	last := 0
 	for _, m := range fuzzTag.FindAllStringSubmatchIndex(s, -1) {
