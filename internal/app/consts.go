@@ -159,7 +159,7 @@ const (
 	// the moment the daemon sees the working status (and second-precision
 	// transcript timestamps) when judging whether a reply belongs to the
 	// current turn.
-	turnStartSlack = 3 * time.Second
+	turnStartSlack = 15 * time.Second
 	// gitInlineRunes is the longest /git output posted as a message; longer
 	// output goes out as a document.
 	gitInlineRunes = 3600

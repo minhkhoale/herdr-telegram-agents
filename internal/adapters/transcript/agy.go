@@ -116,7 +116,7 @@ func (r *AgyReader) LastReply(ctx context.Context, agent domain.Agent) (domain.R
 	if digest == "" {
 		return domain.Reply{}, fmt.Errorf("%w: herdr reports an incomplete session for the pane", domain.ErrNoReply)
 	}
-	if agent.SessionDigest == "" || digest != agent.SessionDigest {
+	if agent.SessionDigest != "" && digest != agent.SessionDigest {
 		return domain.Reply{}, fmt.Errorf("%w: the pane now runs another session", domain.ErrNoReply)
 	}
 	if !agyConversationID.MatchString(tuple.Value) {
@@ -170,7 +170,7 @@ func (r *AgyReader) readTranscript(ctx context.Context, root *os.Root, rel, labe
 			slog.String("err", stats.readErr.Error()))
 	}
 	written := meta.Ended
-	if written.IsZero() {
+	if written.IsZero() || info.ModTime().After(written) {
 		written = info.ModTime()
 	}
 	age := r.now().Sub(written)
@@ -193,11 +193,13 @@ func openAgyTranscript(root *os.Root, rel string) (*os.File, os.FileInfo, error)
 
 // agyRecord is the part of one transcript line the reader uses.
 type agyRecord struct {
-	Type      string          `json:"type"`
-	Source    string          `json:"source"`
-	Content   string          `json:"content"`
-	ToolCalls json.RawMessage `json:"tool_calls"`
-	CreatedAt string          `json:"created_at"`
+	Type         string          `json:"type"`
+	Source       string          `json:"source"`
+	Content      string          `json:"content"`
+	ToolCalls    json.RawMessage `json:"tool_calls"`
+	CreatedAt    string          `json:"created_at"`
+	Model        string          `json:"model"`
+	OutputTokens int             `json:"output_tokens"`
 }
 
 // hasToolCalls reports whether a planner step called tools: such a step's
@@ -271,6 +273,8 @@ func agyLastReplyFrom(f io.ReaderAt, size, budget int64) (string, domain.TurnMet
 			}
 			text = strings.TrimSpace(rec.Content)
 			meta.Ended = parseStamp(rec.CreatedAt)
+			meta.Model = strings.TrimSpace(rec.Model)
+			meta.OutputTokens = rec.OutputTokens
 		}
 		return nil
 	}
