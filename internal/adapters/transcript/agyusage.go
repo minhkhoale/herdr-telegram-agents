@@ -112,7 +112,7 @@ func agyQuotaFromFile(now time.Time) string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var parts []string
+	var nonZero, all []string
 	for _, k := range keys {
 		info := f.Quota[k]
 		if info.RemainingFraction == nil {
@@ -122,16 +122,30 @@ func agyQuotaFromFile(now time.Time) string {
 		if usedPct < 0 {
 			usedPct = 0
 		}
-		entry := fmt.Sprintf("%s: %d%%", k, usedPct)
+		label := shortAgyBucket(k)
+		entry := fmt.Sprintf("%s %d%%", label, usedPct)
 		if info.ResetInSeconds != nil {
 			entry += " (" + formatAgyDuration(int(*info.ResetInSeconds)) + ")"
 		}
-		parts = append(parts, entry)
+		all = append(all, entry)
+		if usedPct > 0 {
+			nonZero = append(nonZero, entry)
+		}
+	}
+	parts := nonZero
+	if len(parts) == 0 {
+		parts = all
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return "🔑 " + strings.Join(parts, " | ")
+	return "🔑 " + strings.Join(parts, " · ")
+}
+
+func shortAgyBucket(k string) string {
+	k = strings.TrimPrefix(k, "gemini-")
+	k = strings.ReplaceAll(k, "weekly", "7d")
+	return k
 }
 
 func formatAgyDuration(seconds int) string {
