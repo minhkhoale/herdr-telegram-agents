@@ -21,7 +21,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-repo=permgps/herdr-telegram-agents
+repo=minhkhoale/herdr-telegram-agents
 
 version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' herdr-plugin.toml | head -1)
 if [ -z "$version" ]; then
@@ -47,6 +47,73 @@ arm64 | aarch64) arch=arm64 ;;
 	exit 1
 	;;
 esac
+
+# Build directly from source in this fork unless HERDR_TG_BASE_URL is explicitly set.
+if [ -z "${HERDR_TG_BASE_URL:-}" ] && [ -f go.mod ] && [ -d cmd/herdr-tg ]; then
+	go_ver=$(sed -n 's/^go \([0-9][0-9.]*\).*/\1/p' go.mod | head -1)
+	go_req=${go_ver:-1.26.12}
+	go_bin=""
+	if command -v go >/dev/null 2>&1; then
+		cur_ver=$(go version 2>/dev/null | sed -n 's/.*go\([0-9][0-9.]*\).*/\1/p')
+		# Accept system go only if major.minor >= required major.minor
+		req_maj=$(printf '%s' "$go_req" | cut -d. -f1)
+		req_min=$(printf '%s' "$go_req" | cut -d. -f2)
+		cur_maj=$(printf '%s' "$cur_ver" | cut -d. -f1)
+		cur_min=$(printf '%s' "$cur_ver" | cut -d. -f2)
+		if [ -n "$cur_maj" ] && [ -n "$cur_min" ] && { [ "$cur_maj" -gt "$req_maj" ] || { [ "$cur_maj" -eq "$req_maj" ] && [ "$cur_min" -ge "$req_min" ]; }; }; then
+			go_bin=$(command -v go)
+		fi
+	fi
+	if [ -z "$go_bin" ]; then
+		go_dl="1.26.12"
+		cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/herdr-tg-go"
+		go_dir="${cache_root}/go${go_dl}"
+		if [ ! -x "${go_dir}/bin/go" ]; then
+			if ! command -v curl >/dev/null 2>&1; then
+				echo "install: go >= ${go_req} or curl is required to build from source" >&2
+				exit 1
+			fi
+			echo "install: bootstrapping Go ${go_dl} for ${os}/${arch} into ${go_dir}"
+			mkdir -p "$cache_root"
+			tgz=$(mktemp "${cache_root}/go.XXXXXX.tar.gz")
+			trap 'rm -f "$tgz"' EXIT
+			curl --proto =https --proto-redir =https -fsSL --max-time 180 --retry 2 \
+				"https://go.dev/dl/go${go_dl}.${os}-${arch}.tar.gz" -o "$tgz"
+			rm -rf "$go_dir"
+			mkdir -p "$go_dir"
+			tar -xzf "$tgz" --strip-components=1 -C "$go_dir"
+			rm -f "$tgz"
+			trap - EXIT
+		fi
+		go_bin="${go_dir}/bin/go"
+	fi
+
+	echo "install: building herdr-tg ${version} from source (${os}/${arch}) with $("$go_bin" version)"
+	mkdir -p bin
+	tmp=$(mktemp bin/herdr-tg.XXXXXX)
+	trap 'rm -f "$tmp"' EXIT
+	cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/herdr-tg-go"
+	mkdir -p "${cache_root}/gopath" "${cache_root}/gocache"
+	# Isolate from stale/read-only system GOROOT, GOPATH, or GOPROXY env vars.
+	unset GOROOT
+	export GOPATH="${cache_root}/gopath"
+	export GOMODCACHE="${cache_root}/gopath/pkg/mod"
+	export GOCACHE="${cache_root}/gocache"
+	export GOPROXY="https://proxy.golang.org,direct"
+	"$go_bin" build -o "$tmp" ./cmd/herdr-tg
+	if command -v sha256sum >/dev/null 2>&1; then
+		actual=$(sha256sum "$tmp" | cut -d' ' -f1)
+	else
+		actual=$(shasum -a 256 "$tmp" | cut -d' ' -f1)
+	fi
+	mv "$tmp" bin/herdr-tg
+	chmod 0755 bin/herdr-tg
+	printf 'sha256 %s\napproved none\nsignature source-build\n' "$actual" >bin/install-receipt
+	trap - EXIT
+	echo "install: built bin/herdr-tg from source"
+	./bin/herdr-tg version
+	exit 0
+fi
 
 if ! command -v curl >/dev/null 2>&1; then
 	echo "install: curl is required" >&2
