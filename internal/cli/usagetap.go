@@ -38,3 +38,23 @@ func runUsageTap(rc *runContext, args []string) int {
 	}
 	return exitOK
 }
+
+// runAgyUsageTap is the Antigravity CLI statusLine tap: agy invokes it with
+// status JSON on stdin. It atomically writes {"quota": ..., "observed_at": ...}
+// to --out, and either copies stdin verbatim to stdout (when chained before an
+// existing statusLine command) or prints the formatted quota line (with --print).
+func runAgyUsageTap(rc *runContext, args []string) int {
+	fs := flag.NewFlagSet("agy-usage-tap", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	out := fs.String("out", "", "file the agy quota JSON is written to")
+	printLine := fs.Bool("print", false, "print formatted quota instead of forwarding stdin")
+	if err := fs.Parse(args); err != nil || *out == "" || fs.NArg() > 0 {
+		_, _ = io.Copy(rc.stdout, rc.stdin)
+		fmt.Fprintln(rc.stderr, "usage: herdr-tg agy-usage-tap --out <file> [--print]")
+		return exitUsage
+	}
+	if err := compose.TapAgyUsage(rc.stdin, rc.stdout, *out, *printLine); err != nil {
+		fmt.Fprintf(rc.stderr, "agy-usage-tap: %v\n", err)
+	}
+	return exitOK
+}

@@ -22,6 +22,60 @@ type agyUsageFile struct {
 	ObservedAt time.Time                 `json:"observed_at"`
 }
 
+// EnsureAgyUsageTap wires `herdr-tg agy-usage-tap` into
+// ~/.gemini/antigravity-cli/settings.json if Antigravity is installed and not
+// already tapped, chaining before any existing statusLine command.
+func EnsureAgyUsageTap(binPath, outPath string) {
+	if binPath == "" || outPath == "" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if info, err := os.Stat(agyDir); err != nil || !info.IsDir() {
+		return
+	}
+	settingsPath := filepath.Join(agyDir, "settings.json")
+	cfg := map[string]any{}
+	if raw, err := os.ReadFile(settingsPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		if json.Unmarshal(raw, &cfg) != nil {
+			return
+		}
+	}
+	sl, _ := cfg["statusLine"].(map[string]any)
+	if sl == nil {
+		sl = map[string]any{
+			"type":               "command",
+			"enabled":            true,
+			"stack_with_default": true,
+		}
+	}
+	existing, _ := sl["command"].(string)
+	if strings.Contains(existing, "agy-usage-tap") {
+		return
+	}
+	var cmd string
+	if strings.TrimSpace(existing) != "" {
+		cmd = fmt.Sprintf("'%s' agy-usage-tap --out '%s' | %s", binPath, outPath, existing)
+	} else {
+		cmd = fmt.Sprintf("'%s' agy-usage-tap --print --out '%s'", binPath, outPath)
+	}
+	sl["type"] = "command"
+	sl["command"] = cmd
+	sl["enabled"] = true
+	cfg["statusLine"] = sl
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := settingsPath + ".tmp"
+	if os.WriteFile(tmp, append(data, '\n'), 0o600) == nil {
+		_ = os.Rename(tmp, settingsPath)
+	}
+}
+
 func agyUsageFilePath() string {
 	dir := strings.TrimSpace(os.Getenv("HERDR_PLUGIN_STATE_DIR"))
 	if dir == "" {

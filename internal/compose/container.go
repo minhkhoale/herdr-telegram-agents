@@ -439,6 +439,9 @@ func BuildDaemon(ctx context.Context, env PluginEnv, cfg domain.Config, log *slo
 	d.SetInbox(inbox)
 	claudeUsage := claudeUsageFile(env)
 	log.Info("quota sources", slog.String("claude_file", claudeUsage.Path()), slog.Bool("codex", true))
+	if exe, err := os.Executable(); err == nil {
+		transcript.EnsureAgyUsageTap(exe, filepath.Join(env.StateDir, "agy-usage.json"))
+	}
 	d.SetQuota(app.NewQuota(quotaSources(claudeUsage, log), opts, clock, log))
 	d.Sharing = app.NewSharing(ctx, state.NewSharingStore(env.StateDir, log), log)
 	d.Sharing.BotID = tg.ConnectedBotID()

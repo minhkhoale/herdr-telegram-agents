@@ -91,6 +91,7 @@ func commands() map[string]command {
 		"logs-pane":     runLogsPane,
 		"doctor-pane":   runDoctorPane,
 		"usage-tap":     runUsageTap,
+		"agy-usage-tap": runAgyUsageTap,
 		"dev":           runDev,
 	}
 }
