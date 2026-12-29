@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/permgps/herdr-telegram-agents/internal/adapters/transcript"
 	"github.com/permgps/herdr-telegram-agents/internal/domain"
 )
 
@@ -42,9 +43,11 @@ type Quota struct {
 	clock   domain.Clock
 	log     *slog.Logger
 
-	mu      sync.Mutex
-	entries []quotaEntry
-	read    time.Time
+	mu         sync.Mutex
+	entries    []quotaEntry
+	read       time.Time
+	agyFooter  string
+	agyRead    time.Time
 }
 
 // NewQuota wires the quota lines over sources, in display order.
@@ -75,14 +78,27 @@ func (q *Quota) Lines(ctx context.Context) string {
 }
 
 // PlainFooter returns a compact single-line plain-text quota summary for
-// message footers matching agentKind (e.g. "claude", "codex"), or "" when
-// quota is off or no matching provider has data.
+// message footers matching agentKind (e.g. "claude", "codex", "agy"), or ""
+// when quota is off or no matching provider has data.
 func (q *Quota) PlainFooter(ctx context.Context, agentKind string) string {
+	if q == nil || !q.opts.QuotaEnabled() {
+		return ""
+	}
+	kind := strings.ToLower(strings.TrimSpace(agentKind))
+	if kind == "agy" {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		now := q.clock.Now()
+		if q.agyRead.IsZero() || now.Sub(q.agyRead) >= quotaRefresh {
+			q.agyFooter = transcript.AgyTokenFooter(now)
+			q.agyRead = now
+		}
+		return q.agyFooter
+	}
 	lines := q.Lines(ctx)
 	if lines == "" {
 		return ""
 	}
-	kind := strings.ToLower(strings.TrimSpace(agentKind))
 	var kept []string
 	for _, ln := range strings.Split(html.UnescapeString(lines), "\n") {
 		if kind != "" && !strings.Contains(strings.ToLower(ln), kind) {
