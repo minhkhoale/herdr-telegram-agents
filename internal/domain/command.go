@@ -58,6 +58,32 @@ const (
 	CmdUnknown CommandKind = "unknown"
 	CmdShare   CommandKind = "share"
 	CmdShares  CommandKind = "shares"
+	// CmdTopic views or sets per-topic outbound overrides (/topic ...).
+	CmdTopic CommandKind = "topic"
+	// CmdStats prints session usage/token stats for a topic or all topics.
+	CmdStats CommandKind = "stats"
+	// CmdLast posts the agent's latest formatted reply on demand.
+	CmdLast CommandKind = "last"
+	// CmdAll broadcasts a prompt to all idle agents (General only).
+	CmdAll CommandKind = "all"
+	// CmdShell creates a dedicated shell topic (General only).
+	CmdShell CommandKind = "shell"
+	// CmdSh runs a single shell command in the agent's cwd (or home in General).
+	CmdSh CommandKind = "sh"
+	// CmdWatch watches a file and posts updates to the topic.
+	CmdWatch CommandKind = "watch"
+	// CmdUnwatch stops all file watches in the topic.
+	CmdUnwatch CommandKind = "unwatch"
+	// CmdFiles opens a dedicated 📁 files browser topic (General only).
+	CmdFiles CommandKind = "files"
+	// CmdPS lists the user's currently running scripts/processes (and GPU summary).
+	CmdPS CommandKind = "ps"
+	// CmdSwitch runs /logout -> /login on one anchor agy pane (General only).
+	CmdSwitch CommandKind = "switch"
+	// CmdResume restarts all other idle agy panes with their conversation UUIDs (General only).
+	CmdResume CommandKind = "resume"
+	// CmdCode sends an OAuth auth code to the active /switch anchor pane (General only).
+	CmdCode CommandKind = "code"
 )
 
 // Key names the control commands send through agent.send_keys.
@@ -478,6 +504,35 @@ func ParseCommand(text, botUsername string) Command {
 	case "git":
 		spec, _ := ParseGit(args)
 		return Command{Kind: CmdGit, Git: spec}
+	case "diff":
+		spec, _ := ParseGit(append([]string{"diff"}, args...))
+		return Command{Kind: CmdGit, Git: spec}
+	case "topic":
+		return Command{Kind: CmdTopic, Text: strings.Join(args, " ")}
+	case "stats":
+		return bareCommand(CmdStats, word, args)
+	case "last":
+		return bareCommand(CmdLast, word, args)
+	case "all":
+		return Command{Kind: CmdAll, Text: rest}
+	case "shell":
+		return Command{Kind: CmdShell, Text: rest}
+	case "sh":
+		return Command{Kind: CmdSh, Text: rest}
+	case "watch":
+		return Command{Kind: CmdWatch, Text: rest}
+	case "unwatch":
+		return bareCommand(CmdUnwatch, word, args)
+	case "files":
+		return Command{Kind: CmdFiles, Text: rest}
+	case "ps":
+		return bareCommand(CmdPS, word, args)
+	case "switch":
+		return Command{Kind: CmdSwitch, Text: strings.TrimSpace(rest)}
+	case "resume":
+		return bareCommand(CmdResume, word, args)
+	case "code":
+		return Command{Kind: CmdCode, Text: strings.TrimSpace(rest)}
 	case "observers":
 		return parseObservers(args)
 	}

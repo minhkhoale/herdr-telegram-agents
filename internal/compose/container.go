@@ -422,7 +422,7 @@ func BuildDaemon(ctx context.Context, env PluginEnv, cfg domain.Config, log *slo
 	// The Muse reader ties a pane's pids to their process start times.
 	started := system.NewProcess(env.StateDir, log).StartTime
 	bridge := app.NewBridge(cfg, hg, tg, registry, reconciler, capture, opts,
-		app.Services{Replies: replySources(hg.AgentSessions, hg.AgentSession, openCodeExport, hg.PaneProcesses, started, log), Git: system.NewGitRunner(log), Inbox: inbox, Config: state.NewConfigStore(env.ConfigDir, log),
+		app.Services{Replies: replySources(hg.AgentSessions, hg.AgentSession, openCodeExport, hg.PaneProcesses, started, log), Git: system.NewGitRunner(log), Inbox: inbox, Config: state.NewConfigStore(env.ConfigDir, log), PaneProcesses: hg.PaneProcesses, AgentSession: hg.AgentSession,
 			Updates: BuildUpdateManager(env, log), UpdateJobs: state.NewUpdateStore(env.StateDir, log),
 			LaunchUpdate:  func(ctx context.Context, id string) (int, error) { return LaunchUpdateWorker(ctx, env, id, log) },
 			UpdateRunning: func() bool { return BuildSupervisor(env, log).Status().Running }}, clock, log)

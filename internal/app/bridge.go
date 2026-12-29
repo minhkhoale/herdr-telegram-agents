@@ -69,6 +69,8 @@ type Services struct {
 	UpdateJobs    domain.UpdateJobStore
 	LaunchUpdate  func(context.Context, string) (int, error)
 	UpdateRunning func() bool
+	PaneProcesses func(context.Context, string) ([]int, error)
+	AgentSession  func(context.Context, string) (domain.SessionTuple, error)
 }
 
 // NewBridge wires the outbound and inbound use cases around the registry,
@@ -119,6 +121,8 @@ func NewBridge(cfg domain.Config, herdr domain.HerdrGateway, tg domain.TelegramG
 			}
 		})
 	}
+	in.paneProcesses = svc.PaneProcesses
+	in.agentSession = svc.AgentSession
 	return b
 }
 
@@ -180,7 +184,15 @@ func (b *Bridge) SetStatusSince(fn func() map[domain.Key]time.Time) { b.in.SetSi
 
 // SetStatusQuota wires the usage lines into /status, the same ones the
 // dashboard shows.
-func (b *Bridge) SetStatusQuota(q *Quota) { b.in.SetQuota(q) }
+func (b *Bridge) SetStatusQuota(q *Quota) {
+	b.in.SetQuota(q)
+	b.out.SetQuota(q)
+}
+
+// EnsureUtilityTopics creates the default 📁 files and 💻 shell topics on startup.
+func (b *Bridge) EnsureUtilityTopics(ctx context.Context) {
+	b.in.ensureUtilityTopics(ctx)
+}
 
 // SetSettle overrides the screen and command settle delays (tests).
 func (b *Bridge) SetSettle(d time.Duration) {
@@ -371,6 +383,22 @@ func (b *Bridge) handle(ctx context.Context, job any) {
 		}
 		if strings.HasPrefix(j.Data, closePrefix) {
 			b.run(ctx, "close_button", func(ctx context.Context) error { return b.in.PressClose(ctx, j) })
+			return
+		}
+		if isQuickAction(j.Data) {
+			b.run(ctx, "quick_action", func(ctx context.Context) error { return b.in.PressQuickAction(ctx, j) })
+			return
+		}
+		if isNewPicker(j.Data) {
+			b.run(ctx, "new_picker", func(ctx context.Context) error { return b.in.PressNewPicker(ctx, j) })
+			return
+		}
+		if isFileBrowser(j.Data) {
+			b.run(ctx, "file_browser", func(ctx context.Context) error { return b.in.PressFileBrowser(ctx, j) })
+			return
+		}
+		if isSwitchAction(j.Data) {
+			b.run(ctx, "switch_action", func(ctx context.Context) error { return b.in.PressSwitch(ctx, j) })
 			return
 		}
 		if b.PrivateControl != nil {

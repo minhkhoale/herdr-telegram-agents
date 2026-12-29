@@ -74,6 +74,25 @@ func (q *Quota) Lines(ctx context.Context) string {
 	return q.render(now)
 }
 
+// PlainFooter returns a compact single-line plain-text quota summary for
+// message footers matching agentKind (e.g. "claude", "codex"), or "" when
+// quota is off or no matching provider has data.
+func (q *Quota) PlainFooter(ctx context.Context, agentKind string) string {
+	lines := q.Lines(ctx)
+	if lines == "" {
+		return ""
+	}
+	kind := strings.ToLower(strings.TrimSpace(agentKind))
+	var kept []string
+	for _, ln := range strings.Split(html.UnescapeString(lines), "\n") {
+		if kind != "" && !strings.Contains(strings.ToLower(ln), kind) {
+			continue
+		}
+		kept = append(kept, ln)
+	}
+	return strings.Join(kept, " | ")
+}
+
 // refresh reads every source once.
 func (q *Quota) refresh(ctx context.Context) {
 	for i, src := range q.sources {

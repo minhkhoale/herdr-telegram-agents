@@ -484,6 +484,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// again so it is the visible pin, then refresh it after the settle.
 	d.dashboard.Repin(ctx)
 	d.dashboard.Schedule("start")
+	d.bridge.EnsureUtilityTopics(ctx)
 
 	loopCtx, cancel := context.WithCancel(ctx)
 	events := make(chan AgentEvent, 256)

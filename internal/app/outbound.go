@@ -106,6 +106,15 @@ type outbound struct {
 	// the notice for this streak already went out. A readable reply clears
 	// the state.
 	unreadable map[domain.Key]unreadableState
+	// workingMsg holds the live "⏳ working…" status message id per agent
+	// so it can be deleted once the turn finishes or blocks.
+	workingMsg map[domain.Key]int
+	// overrides holds per-topic outbound option overrides (/topic).
+	overrides *topicOverrides
+	// usage aggregates completed turn metadata per topic (/stats).
+	usage *usageTracker
+	// quota appends provider quota usage to done message footers when enabled.
+	quota *Quota
 }
 
 // unreadableState is one agent's streak, see outbound.unreadable.
@@ -259,8 +268,14 @@ func newOutbound(herdr domain.HerdrGateway, tg domain.TelegramGateway, chatID in
 		typing:       map[domain.Key]typingWait{},
 
 		pendingReplies: map[domain.Key]pendingReply{},
+		workingMsg:     map[domain.Key]int{},
+		overrides:      newTopicOverrides(),
+		usage:          newUsageTracker(),
 	}
 }
+
+// SetQuota attaches the provider quota reader for done-message footers.
+func (o *outbound) SetQuota(q *Quota) { o.quota = q }
 
 // TurnDue delivers keys whose idle timer fired; call EndTurn for each.
 func (o *outbound) TurnDue() <-chan domain.Key { return o.turnDeb.Due() }
@@ -452,6 +467,10 @@ func (o *outbound) Observe(ev AgentEvent) {
 	}
 	switch {
 	case ev.Kind == AgentGone:
+		o.clearWorkingStatus(context.Background(), key)
+		o.deb.Cancel(key)
+	case ev.Kind != AgentGone && ev.Agent.Status == domain.StatusWorking:
+		o.postWorkingStatus(context.Background(), key)
 		o.deb.Cancel(key)
 	case ev.Kind == AgentAppeared && ev.Agent.Status == domain.StatusBlocked,
 		ev.Kind == AgentChanged && (ev.Agent.Status == domain.StatusBlocked || ev.Agent.Status == domain.StatusDone):
@@ -508,6 +527,7 @@ func (o *outbound) reassociateState(from domain.Key, next domain.Agent) {
 	timerMoved := o.deb.Move(from, next.Key)
 	o.turnDeb.Cancel(from)
 	moveAgentState(o.lastPosted, from, next.Key)
+	moveAgentState(o.workingMsg, from, next.Key)
 	moveAgentState(o.keyboards, from, next.Key)
 	moveAgentState(o.announced, from, next.Key)
 	moveAgentState(o.turns, from, next.Key)
@@ -646,9 +666,16 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 	}
 	// A done post may come from the agent's transcript instead of the
 	// screen; any failure there falls back to the screen with one info line.
+	ov := o.overrides.Get(entry.ThreadID)
 	mode := domain.DoneScreen
 	if status == domain.StatusDone {
 		mode = o.doneMode()
+		if ov.Done != nil {
+			mode = *ov.Done
+		}
+	}
+	if ov.Silent != nil && *ov.Silent {
+		notify = false
 	}
 	var text string
 	var reply domain.Reply
@@ -676,6 +703,9 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 	// earlier turn (two Claude panes in one directory) and counts as
 	// unavailable. A failure costs the screen mode nothing but the line.
 	wantMeta := status == domain.StatusDone && o.meta() && o.replies != nil
+	if ov.Meta != nil {
+		wantMeta = status == domain.StatusDone && *ov.Meta && o.replies != nil
+	}
 	var footer string
 	unreadableFallback := false
 	if !captured && (mode != domain.DoneScreen || wantMeta) {
@@ -748,17 +778,36 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 	if err := o.retire(ctx, key, "superseded"); err != nil {
 		return err
 	}
+	if status == domain.StatusDone && o.quota != nil {
+		if ql := o.quota.PlainFooter(ctx, agent.Kind); ql != "" {
+			if footer != "" {
+				footer += " · " + ql
+			} else {
+				footer = ql
+			}
+		}
+	}
 	out := domain.Outgoing{ThreadID: entry.ThreadID, Text: text, Code: mode != domain.DoneFormatted, Markdown: mode == domain.DoneFormatted, Notify: notify, Footer: footer}
 	if mode != domain.DoneScreen {
 		out.MaxParts = replyMaxParts
-		out.Fold = o.fold()
+		fold := o.fold()
+		if ov.Fold != nil {
+			fold = *ov.Fold
+		}
+		out.Fold = fold
 	}
 	var dialog domain.Dialog
 	if status == domain.StatusBlocked {
 		dialog = domain.ParseDialog(text).ForKind(agent.Kind)
 		out.Buttons = choiceButtons(dialog)
+		if len(out.Buttons) == 0 {
+			out.Buttons = quickBlockedButtons()
+		}
 		o.logChoices(key, dialog)
+	} else if status == domain.StatusDone {
+		out.Buttons = quickDoneButtons()
 	}
+	o.clearWorkingStatus(ctx, key)
 	// With the pager the topic post stays silent and the ring comes from
 	// the bot's private chat, so a muted group still rings exactly once.
 	paged := notify && status == domain.StatusBlocked && o.paging()
@@ -770,6 +819,12 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 		return o.sendFailed(key, err)
 	}
 	o.lastPosted[key] = hash
+	if status == domain.StatusDone {
+		o.usage.Record(entry.ThreadID, agent.Label(), reply.Meta)
+		if mode == domain.DoneFormatted {
+			o.sendReplyArtifacts(ctx, entry.ThreadID, id, text)
+		}
+	}
 	if unreadableFallback {
 		// The fallback post is on its way: this read failure counts.
 		o.noteUnreadable(ctx, key, entry.ThreadID)

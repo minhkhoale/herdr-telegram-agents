@@ -22,6 +22,10 @@ const helpText = `Commands
 /keys k1 k2 ...: send raw keys to the agent (esc, enter, y, 1 ...)
 /focus: bring the agent's pane to the front in Herdr
 /git status | diff [staged] | log [N]: git in the agent's directory; long output arrives as a file
+/diff [staged]: shorthand for /git diff [staged]
+/last: post the agent's latest formatted reply from its transcript
+/topic [done|fold|silent|meta <value|default> | reset]: per-topic output overrides
+/stats: session turn/token summary (topic or General)
 /stop: send esc to the agent (soft cancel of the running turn or dialog)
 /interrupt: send ctrl+c to the agent (hard interrupt)
 /close: close the agent's pane after a Yes/No confirmation
@@ -30,6 +34,13 @@ const helpText = `Commands
 /away [2h]: treat you as away until /here or for the given time, so Telegram gets everything (General only)
 /here: back to automatic presence (General only)
 /new <workspace> [kind]: start an agent in a new tab of that workspace (General only; kind defaults to claude)
+/all <message>: send the same prompt to all idle agents (General only)
+/shell [workspace]: open a Herdr shell tab linked to a dedicated 💻 shell topic (General only)
+/files [dir]: open a dedicated 📁 files browser topic to browse and download files (General only)
+/ps: show your currently running scripts/processes and GPU usage
+/switch: switch agy account on 1 anchor pane, then tap Resume (or /resume) for all other agy panes (General only)
+/sh <cmd>: run a shell command in this agent's directory (or home in General)
+/watch <path>: watch a file (pdf, md, png, ...) and post it whenever it updates; /unwatch to stop
 /options: settings and update check (General only)
 /observers [add|remove <id>]: list or change who may watch the group without driving agents (General only)
 /help: this list
@@ -169,6 +180,22 @@ type inbound struct {
 	// that they left the input box, one per pane; the debouncer key is
 	// typedKey(pane).
 	typedChecks map[string]typedCheck
+	// shellTopics maps dedicated 💻 shell topic thread IDs to their Herdr pane IDs.
+	shellTopics map[int]string
+	// newPickerWorkspaces caches the workspace list for the interactive /new picker.
+	newPickerWorkspaces []domain.Workspace
+	// watcher tracks active /watch file watchers per topic.
+	watcher *fileWatcher
+	// filesTopics maps dedicated 📁 files topic thread IDs to their browser state.
+	filesTopics map[int]*fileBrowserState
+	// paneProcesses lists the OS PIDs belonging to a Herdr pane.
+	paneProcesses func(context.Context, string) ([]int, error)
+	// agentSession looks up the session tuple (e.g. agy conversation UUID) for a pane.
+	agentSession func(context.Context, string) (domain.SessionTuple, error)
+	// switchAnchor remembers the pane used for /switch so /resume skips it.
+	switchAnchor string
+	// switchKind remembers the agent kind being switched (agy, claude, codex).
+	switchKind string
 }
 
 // followUp is a forwarded command waiting for its settle timer: which
@@ -257,6 +284,12 @@ func (i *inbound) typed(ctx context.Context, msg domain.TopicMessage, key domain
 // prompt), failure gets a quoted reply. Only fatal Telegram errors are
 // returned.
 func (i *inbound) HandleTopic(ctx context.Context, msg domain.TopicMessage) error {
+	if i.isShellTopic(msg.ThreadID) {
+		return i.handleShellTopic(ctx, msg)
+	}
+	if i.isFilesTopic(msg.ThreadID) {
+		return i.handleFilesTopic(ctx, msg)
+	}
 	key, ok := i.topics.KeyForThread(msg.ThreadID)
 	if !ok {
 		i.log.Debug("topic message for unknown thread dropped", slog.Int("thread_id", msg.ThreadID), slog.Int("message_id", msg.MessageID))
@@ -316,6 +349,30 @@ func (i *inbound) HandleTopic(ctx context.Context, msg domain.TopicMessage) erro
 		})
 	case domain.CmdGit:
 		return i.gitCommand(ctx, msg, key, agent, cmd.Git)
+	case domain.CmdTopic:
+		reply, err := i.out.overrides.Apply(msg.ThreadID, strings.Fields(cmd.Text))
+		if err != nil {
+			return i.reply(ctx, msg.ThreadID, msg.MessageID, "⚠️ "+err.Error())
+		}
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, reply)
+	case domain.CmdStats:
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, i.out.usage.FormatTopic(msg.ThreadID))
+	case domain.CmdLast:
+		if i.out.replies == nil {
+			return i.reply(ctx, msg.ThreadID, msg.MessageID, "no transcript reader available")
+		}
+		r, err := i.out.replies.LastReply(ctx, agent)
+		if err != nil || strings.TrimSpace(r.Text) == "" {
+			return i.reply(ctx, msg.ThreadID, msg.MessageID, "⚠️ no reply available")
+		}
+		return i.absorb(i.send(ctx, domain.Outgoing{
+			ThreadID: msg.ThreadID,
+			Text:     strings.TrimSpace(r.Text),
+			Markdown: true,
+			MaxParts: replyMaxParts,
+			Footer:   r.Meta.Line(),
+			ReplyTo:  msg.MessageID,
+		}))
 	case domain.CmdStop:
 		i.releasePicker(key, "stop")
 		return i.control(ctx, msg, key, "stop", domain.KeyEscape, stoppedReply)
@@ -346,6 +403,22 @@ func (i *inbound) HandleTopic(ctx context.Context, msg domain.TopicMessage) erro
 		return i.reply(ctx, msg.ThreadID, msg.MessageID, presenceInGeneral)
 	case domain.CmdNew:
 		return i.reply(ctx, msg.ThreadID, msg.MessageID, newInGeneral)
+	case domain.CmdAll:
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, "/all works in General: /all <message>")
+	case domain.CmdShell:
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, "/shell works in General: /shell [workspace]")
+	case domain.CmdFiles:
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, "/files works in General: /files [dir]")
+	case domain.CmdPS:
+		return i.runPS(ctx, msg.ThreadID, msg.MessageID, key.PaneID, agent.Cwd)
+	case domain.CmdSwitch, domain.CmdResume, domain.CmdCode:
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, "/switch, /code, and /resume work in General")
+	case domain.CmdSh:
+		return i.runShellCommand(ctx, msg.ThreadID, msg.MessageID, agent.Cwd, cmd.Text)
+	case domain.CmdWatch:
+		return i.startWatch(ctx, msg.ThreadID, msg.MessageID, agent.Cwd, cmd.Text)
+	case domain.CmdUnwatch:
+		return i.stopWatches(ctx, msg.ThreadID, msg.MessageID)
 	case domain.CmdObservers:
 		return i.reply(ctx, msg.ThreadID, msg.MessageID, observersInGeneral)
 	case domain.CmdForward:
@@ -705,14 +778,75 @@ func (i *inbound) HandleGeneral(ctx context.Context, cmd domain.GeneralCommand) 
 	case domain.CmdStop, domain.CmdInterrupt, domain.CmdClose:
 		return i.reply(ctx, 0, cmd.MessageID, topicOnly)
 	case domain.CmdNew:
+		if parsed.Workspace == "" {
+			return i.openNewPicker(ctx, cmd)
+		}
 		return i.startAgent(ctx, cmd, parsed)
-	case domain.CmdGit:
+	case domain.CmdAll:
+		return i.broadcastAll(ctx, cmd, parsed.Text)
+	case domain.CmdShell:
+		return i.openShellTopic(ctx, cmd, parsed.Text)
+	case domain.CmdFiles:
+		return i.openFilesTopic(ctx, cmd, parsed.Text)
+	case domain.CmdPS:
+		return i.runPS(ctx, 0, cmd.MessageID, "", "")
+	case domain.CmdSwitch:
+		if parsed.Text == "" {
+			return i.openSwitchPicker(ctx, cmd)
+		}
+		return i.startSwitch(ctx, cmd.MessageID, parsed.Text)
+	case domain.CmdResume:
+		return i.resumeOtherAgents(ctx, cmd.MessageID)
+	case domain.CmdCode:
+		return i.sendSwitchCode(ctx, cmd, parsed.Text)
+	case domain.CmdSh:
+		return i.runShellCommand(ctx, 0, cmd.MessageID, "", parsed.Text)
+	case domain.CmdWatch:
+		return i.startWatch(ctx, 0, cmd.MessageID, "", parsed.Text)
+	case domain.CmdUnwatch:
+		return i.stopWatches(ctx, 0, cmd.MessageID)
+	case domain.CmdGit, domain.CmdTopic, domain.CmdLast:
 		return i.reply(ctx, 0, cmd.MessageID, topicOnly)
+	case domain.CmdStats:
+		return i.reply(ctx, 0, cmd.MessageID, i.out.usage.FormatAll())
 	case domain.CmdObservers:
 		return i.observers(ctx, cmd, parsed.Observers)
 	default:
 		return i.reply(ctx, 0, cmd.MessageID, "unknown command, see /help")
 	}
+}
+
+// broadcastAll handles "/all <message>" in General: sends the same prompt
+// to every idle agent and reports how many received it vs. busy/failed.
+func (i *inbound) broadcastAll(ctx context.Context, cmd domain.GeneralCommand, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return i.reply(ctx, 0, cmd.MessageID, "usage: /all <message>")
+	}
+	agents := i.live()
+	sent, busy, failed := 0, 0, 0
+	for _, a := range agents {
+		if a.Status == domain.StatusWorking || a.Status == domain.StatusBlocked {
+			busy++
+			continue
+		}
+		if _, err := i.herdr.Prompt(ctx, a.Key.PaneID, text); err != nil {
+			failed++
+		} else {
+			sent++
+		}
+	}
+	if sent == 0 && busy == 0 && failed == 0 {
+		return i.reply(ctx, 0, cmd.MessageID, "no agents running")
+	}
+	summary := fmt.Sprintf("sent to %d agent(s)", sent)
+	if busy > 0 {
+		summary += fmt.Sprintf(" (%d busy, skipped)", busy)
+	}
+	if failed > 0 {
+		summary += fmt.Sprintf(" (%d failed)", failed)
+	}
+	return i.reply(ctx, 0, cmd.MessageID, summary)
 }
 
 // HandleStranger records an unknown sender the gateway reported, so
