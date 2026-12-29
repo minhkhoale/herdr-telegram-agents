@@ -239,7 +239,25 @@ func (g *Gateway) ReadScreen(ctx context.Context, target string, source domain.S
 		StripANSI: true,
 	}
 	if err := g.call(ctx, "agent.read", target, params, &res); err != nil {
-		return domain.Screen{}, err
+		if !isAgentNotFound(err, target) {
+			return domain.Screen{}, err
+		}
+		paneParams := struct {
+			PaneID    string `json:"pane_id"`
+			Source    string `json:"source"`
+			Lines     int    `json:"lines"`
+			Format    string `json:"format"`
+			StripANSI bool   `json:"strip_ansi"`
+		}{
+			PaneID:    target,
+			Source:    string(source),
+			Lines:     lines,
+			Format:    "text",
+			StripANSI: true,
+		}
+		if err2 := g.call(ctx, "pane.read", target, paneParams, &res); err2 != nil {
+			return domain.Screen{}, err
+		}
 	}
 	return domain.Screen{
 		Text:      res.Read.Text,
@@ -340,7 +358,7 @@ func (g *Gateway) SendKeys(ctx context.Context, target string, keys []string) er
 		keys = []string{}
 	}
 	err := g.call(ctx, "agent.send_keys", target, sendKeysParams{Target: target, Keys: keys}, nil)
-	if !isNotDriven(err, target) {
+	if !isNotDriven(err, target) && !isAgentNotFound(err, target) {
 		return err
 	}
 	g.log.Info("herdr does not drive this agent, sending keys to the pane",
@@ -357,6 +375,14 @@ func isNotDriven(err error, target string) bool {
 	}
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Code == codeNotDriven
+}
+
+func isAgentNotFound(err error, target string) bool {
+	if !strings.Contains(target, ":") {
+		return false
+	}
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == "agent_not_found"
 }
 
 // SendText types literal text into the pane through pane.send_text; it
