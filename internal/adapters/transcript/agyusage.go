@@ -270,8 +270,6 @@ func formatOpenCodexAccounts(now time.Time) string {
 		}
 		if lbl == "" {
 			lbl = shortID
-		} else {
-			lbl = lbl + " #" + shortID
 		}
 		provTag := prov
 		switch prov {
