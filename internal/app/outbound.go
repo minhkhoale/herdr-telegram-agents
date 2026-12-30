@@ -821,7 +821,7 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 		return o.sendFailed(key, err)
 	}
 	o.lastPosted[key] = hash
-	o.checkQuotaAlert(ctx, agent, text)
+	o.checkQuotaAlert(ctx, agent, mode == domain.DoneFormatted, text)
 	if status == domain.StatusDone {
 		o.usage.Record(entry.ThreadID, agent.Label(), reply.Meta)
 		if mode == domain.DoneFormatted {

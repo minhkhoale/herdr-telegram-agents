@@ -36,7 +36,12 @@ func looksLikeQuotaError(text string) bool {
 
 // checkQuotaAlert inspects a posted reply/screen for quota or rate-limit
 // errors and pings General with a one-tap Switch button (throttled per kind).
-func (o *outbound) checkQuotaAlert(ctx context.Context, agent domain.Agent, text string) {
+// Long formatted replies are skipped so normal prose mentioning rate limits
+// does not false-positive.
+func (o *outbound) checkQuotaAlert(ctx context.Context, agent domain.Agent, formatted bool, text string) {
+	if formatted && len(text) > 250 {
+		return
+	}
 	if !looksLikeQuotaError(text) {
 		return
 	}
