@@ -250,12 +250,13 @@ func formatOpenCodexAccounts(now time.Time) string {
 	sort.Strings(keys)
 	labels := ocxAccountLabels()
 	type acctRow struct {
-		icon    string
-		name    string
-		summary string
+		icon  string
+		name  string
+		col5h string
+		col7d string
 	}
 	var rows []acctRow
-	maxName := 0
+	maxName, max5h := 0, 0
 	for _, k := range keys {
 		row := cache.Rows[k]
 		prov, acct, _ := strings.Cut(k, "\x00")
@@ -283,70 +284,53 @@ func formatOpenCodexAccounts(now time.Time) string {
 		if len(name) > maxName {
 			maxName = len(name)
 		}
-		var parts []string
-		worst := 0
+		pct5h, pct7d := 0, 0
+		var reset5h, reset7d int64
 		if len(row.CustomWindows) > 0 {
 			for _, w := range row.CustomWindows {
 				pct := int(w.Percent + 0.5)
 				if w.ResetAt > 0 && !now.Before(time.UnixMilli(w.ResetAt)) {
-					continue
+					pct = 0
 				}
-				if pct == 0 {
-					continue
-				}
-				if pct > worst {
-					worst = pct
-				}
-				wLabel := w.Label
-				switch wLabel {
+				switch w.Label {
 				case "Gem":
-					wLabel = "5h"
+					pct5h, reset5h = pct, w.ResetAt
 				case "Gem (Weekly)":
-					wLabel = "7d"
-				case "Cla":
-					wLabel = "3p-5h"
-				case "Cla (Weekly)":
-					wLabel = "3p-7d"
+					pct7d, reset7d = pct, w.ResetAt
 				}
-				entry := fmt.Sprintf("%s %d%%", wLabel, pct)
-				if w.ResetAt > 0 {
-					entry += " (" + formatAgyDuration(int(time.UnixMilli(w.ResetAt).Sub(now).Seconds())) + ")"
-				}
-				parts = append(parts, entry)
 			}
 		} else {
 			if row.FiveHourPercent != nil {
-				pct := int(*row.FiveHourPercent + 0.5)
-				if pct > worst {
-					worst = pct
-				}
-				if pct > 0 {
-					parts = append(parts, fmt.Sprintf("5h %d%%", pct))
+				pct5h = int(*row.FiveHourPercent + 0.5)
+				reset5h = row.FiveHourResetAt
+				if reset5h > 0 && !now.Before(time.UnixMilli(reset5h)) {
+					pct5h = 0
 				}
 			}
 			if row.WeeklyPercent != nil {
-				pct := int(*row.WeeklyPercent + 0.5)
-				if pct > worst {
-					worst = pct
-				}
-				if pct > 0 {
-					entry := fmt.Sprintf("7d %d%%", pct)
-					if row.WeeklyResetAt > 0 && now.Before(time.UnixMilli(row.WeeklyResetAt)) {
-						entry += " (" + formatAgyDuration(int(time.UnixMilli(row.WeeklyResetAt).Sub(now).Seconds())) + ")"
-					}
-					parts = append(parts, entry)
+				pct7d = int(*row.WeeklyPercent + 0.5)
+				reset7d = row.WeeklyResetAt
+				if reset7d > 0 && !now.Before(time.UnixMilli(reset7d)) {
+					pct7d = 0
 				}
 			}
 		}
+		col5h := fmt.Sprintf("5h %3d%%", pct5h)
+		if pct5h > 0 && reset5h > 0 && now.Before(time.UnixMilli(reset5h)) {
+			col5h += " (" + formatAgyDuration(int(time.UnixMilli(reset5h).Sub(now).Seconds())) + ")"
+		}
+		col7d := fmt.Sprintf("7d %3d%%", pct7d)
+		if pct7d > 0 && reset7d > 0 && now.Before(time.UnixMilli(reset7d)) {
+			col7d += " (" + formatAgyDuration(int(time.UnixMilli(reset7d).Sub(now).Seconds())) + ")"
+		}
+		if len(col5h) > max5h {
+			max5h = len(col5h)
+		}
 		icon := "✅"
-		if worst >= 90 {
+		if pct5h >= 90 || pct7d >= 90 {
 			icon = "⏳"
 		}
-		summary := "ready"
-		if len(parts) > 0 {
-			summary = strings.Join(parts, " · ")
-		}
-		rows = append(rows, acctRow{icon: icon, name: name, summary: summary})
+		rows = append(rows, acctRow{icon: icon, name: name, col5h: col5h, col7d: col7d})
 	}
 	if len(rows) == 0 {
 		return ""
@@ -354,7 +338,7 @@ func formatOpenCodexAccounts(now time.Time) string {
 	var lines []string
 	lines = append(lines, "🔑 Accounts")
 	for _, r := range rows {
-		lines = append(lines, fmt.Sprintf("%s %-*s  %s", r.icon, maxName, r.name, r.summary))
+		lines = append(lines, fmt.Sprintf("%s %-*s  %-*s  %s", r.icon, maxName, r.name, max5h, r.col5h, r.col7d))
 	}
 	return strings.Join(lines, "\n")
 }
