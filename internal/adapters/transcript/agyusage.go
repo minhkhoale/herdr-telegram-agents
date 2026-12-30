@@ -115,20 +115,139 @@ func RecordAgyAccount(stateDir, email string, rawQuota json.RawMessage, now time
 }
 
 // FormatAgyAccounts returns a live multi-account availability summary using
-// stored reset timestamps so you can see which Gemini accounts have reset
-// without logging into them.
+// OpenCodex's local provider-account-quota-cache.json (when present) and/or
+// stored reset timestamps in agy-accounts.json.
 func FormatAgyAccounts(now time.Time) string {
+	var sections []string
+	if ocx := formatOpenCodexAccounts(now); ocx != "" {
+		sections = append(sections, ocx)
+	}
+	if local := formatLocalAgyAccounts(now); local != "" {
+		sections = append(sections, local)
+	}
+	if len(sections) == 0 {
+		return "no Gemini accounts tracked yet"
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+type ocxQuotaWindow struct {
+	Label   string  `json:"label"`
+	Percent float64 `json:"percent"`
+	ResetAt int64   `json:"resetAt"`
+}
+
+type ocxQuotaRow struct {
+	FiveHourPercent *float64         `json:"fiveHourPercent"`
+	FiveHourResetAt int64            `json:"fiveHourResetAt"`
+	WeeklyPercent   *float64         `json:"weeklyPercent"`
+	WeeklyResetAt   int64            `json:"weeklyResetAt"`
+	CustomWindows   []ocxQuotaWindow `json:"customWindows"`
+	UpdatedAt       int64            `json:"updatedAt"`
+}
+
+type ocxQuotaCache struct {
+	Rows map[string]ocxQuotaRow `json:"rows"`
+}
+
+func formatOpenCodexAccounts(now time.Time) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".opencodex", "provider-account-quota-cache.json"))
+	if err != nil {
+		return ""
+	}
+	var cache ocxQuotaCache
+	if json.Unmarshal(raw, &cache) != nil || len(cache.Rows) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cache.Rows))
+	for k := range cache.Rows {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var lines []string
+	lines = append(lines, "🔑 OpenCodex accounts:")
+	for _, k := range keys {
+		row := cache.Rows[k]
+		prov, acct, _ := strings.Cut(k, "\x00")
+		if len(acct) > 8 {
+			acct = acct[:8]
+		}
+		label := prov
+		if prov == "google-antigravity" {
+			label = "agy"
+		}
+		var parts []string
+		worst := 0
+		if len(row.CustomWindows) > 0 {
+			for _, w := range row.CustomWindows {
+				pct := int(w.Percent + 0.5)
+				if w.ResetAt > 0 && !now.Before(time.UnixMilli(w.ResetAt)) {
+					continue
+				}
+				if pct == 0 && strings.HasPrefix(w.Label, "Cla") {
+					continue
+				}
+				if pct > worst {
+					worst = pct
+				}
+				entry := fmt.Sprintf("%s %d%%", w.Label, pct)
+				if w.ResetAt > 0 && pct > 0 {
+					entry += " (" + formatAgyDuration(int(time.UnixMilli(w.ResetAt).Sub(now).Seconds())) + ")"
+				}
+				parts = append(parts, entry)
+			}
+		} else {
+			if row.FiveHourPercent != nil {
+				pct := int(*row.FiveHourPercent + 0.5)
+				if pct > worst {
+					worst = pct
+				}
+				parts = append(parts, fmt.Sprintf("5h %d%%", pct))
+			}
+			if row.WeeklyPercent != nil {
+				pct := int(*row.WeeklyPercent + 0.5)
+				if pct > worst {
+					worst = pct
+				}
+				entry := fmt.Sprintf("7d %d%%", pct)
+				if row.WeeklyResetAt > 0 && now.Before(time.UnixMilli(row.WeeklyResetAt)) {
+					entry += " (" + formatAgyDuration(int(time.UnixMilli(row.WeeklyResetAt).Sub(now).Seconds())) + ")"
+				}
+				parts = append(parts, entry)
+			}
+		}
+		icon := "✅"
+		if worst >= 90 {
+			icon = "⏳"
+		}
+		summary := "ready (0%)"
+		if len(parts) > 0 {
+			summary = strings.Join(parts, " · ")
+		}
+		lines = append(lines, fmt.Sprintf("%s %s/%s — %s", icon, label, acct, summary))
+	}
+	if len(lines) == 1 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatLocalAgyAccounts(now time.Time) string {
 	p := agyAccountsFilePath("")
 	if p == "" {
-		return "no Gemini accounts tracked yet"
+		return ""
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return "no Gemini accounts tracked yet"
+		return ""
 	}
 	var file AgyAccountsFile
 	if json.Unmarshal(raw, &file) != nil || len(file.Accounts) == 0 {
-		return "no Gemini accounts tracked yet"
+		return ""
 	}
 	emails := make([]string, 0, len(file.Accounts))
 	for email := range file.Accounts {
