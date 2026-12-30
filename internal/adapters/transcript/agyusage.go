@@ -177,21 +177,38 @@ func ocxAccountLabels() map[string]string {
 	return labels
 }
 
-// FormatAgyAccounts returns a live multi-account availability summary using
-// OpenCodex's local provider-account-quota-cache.json (when present) and/or
-// stored reset timestamps in agy-accounts.json.
+// FormatAgyAccounts returns a compact, aligned multi-account availability
+// summary using OpenCodex's local quota cache (when present) and/or
+// agy-accounts.json.
 func FormatAgyAccounts(now time.Time) string {
-	var sections []string
-	if ocx := formatOpenCodexAccounts(now); ocx != "" {
-		sections = append(sections, ocx)
+	ocx := formatOpenCodexAccounts(now)
+	local := formatLocalAgyAccounts(now)
+	if ocx != "" {
+		if active := activeLocalAgyEmail(); active != "" {
+			return ocx + "\n\n📍 active agy: " + active
+		}
+		return ocx
 	}
-	if local := formatLocalAgyAccounts(now); local != "" {
-		sections = append(sections, local)
+	if local != "" {
+		return local
 	}
-	if len(sections) == 0 {
-		return "no Gemini accounts tracked yet"
+	return "no accounts tracked yet"
+}
+
+func activeLocalAgyEmail() string {
+	p := agyAccountsFilePath("")
+	if p == "" {
+		return ""
 	}
-	return strings.Join(sections, "\n\n")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	var file AgyAccountsFile
+	if json.Unmarshal(raw, &file) != nil {
+		return ""
+	}
+	return strings.TrimSpace(file.Active)
 }
 
 type ocxQuotaWindow struct {
@@ -232,22 +249,39 @@ func formatOpenCodexAccounts(now time.Time) string {
 	}
 	sort.Strings(keys)
 	labels := ocxAccountLabels()
-	var lines []string
-	lines = append(lines, "🔑 OpenCodex accounts:")
+	type acctRow struct {
+		icon    string
+		name    string
+		summary string
+	}
+	var rows []acctRow
+	maxName := 0
 	for _, k := range keys {
 		row := cache.Rows[k]
 		prov, acct, _ := strings.Cut(k, "\x00")
 		shortID := acct
-		if len(shortID) > 8 {
-			shortID = shortID[:8]
+		if len(shortID) > 4 {
+			shortID = shortID[:4]
 		}
-		display := shortID
-		if lbl := labels[k]; lbl != "" {
-			display = lbl + " (" + shortID + ")"
+		lbl := labels[k]
+		if idx := strings.IndexByte(lbl, '@'); idx > 0 {
+			lbl = lbl[:idx]
 		}
-		label := prov
-		if prov == "google-antigravity" {
-			label = "agy"
+		if lbl == "" {
+			lbl = shortID
+		} else {
+			lbl = lbl + " #" + shortID
+		}
+		provTag := prov
+		switch prov {
+		case "google-antigravity":
+			provTag = "agy"
+		case "anthropic":
+			provTag = "claude"
+		}
+		name := fmt.Sprintf("%-6s %s", provTag, lbl)
+		if len(name) > maxName {
+			maxName = len(name)
 		}
 		var parts []string
 		worst := 0
@@ -257,14 +291,25 @@ func formatOpenCodexAccounts(now time.Time) string {
 				if w.ResetAt > 0 && !now.Before(time.UnixMilli(w.ResetAt)) {
 					continue
 				}
-				if pct == 0 && strings.HasPrefix(w.Label, "Cla") {
+				if pct == 0 {
 					continue
 				}
 				if pct > worst {
 					worst = pct
 				}
-				entry := fmt.Sprintf("%s %d%%", w.Label, pct)
-				if w.ResetAt > 0 && pct > 0 {
+				wLabel := w.Label
+				switch wLabel {
+				case "Gem":
+					wLabel = "5h"
+				case "Gem (Weekly)":
+					wLabel = "7d"
+				case "Cla":
+					wLabel = "3p-5h"
+				case "Cla (Weekly)":
+					wLabel = "3p-7d"
+				}
+				entry := fmt.Sprintf("%s %d%%", wLabel, pct)
+				if w.ResetAt > 0 {
 					entry += " (" + formatAgyDuration(int(time.UnixMilli(w.ResetAt).Sub(now).Seconds())) + ")"
 				}
 				parts = append(parts, entry)
@@ -275,32 +320,41 @@ func formatOpenCodexAccounts(now time.Time) string {
 				if pct > worst {
 					worst = pct
 				}
-				parts = append(parts, fmt.Sprintf("5h %d%%", pct))
+				if pct > 0 {
+					parts = append(parts, fmt.Sprintf("5h %d%%", pct))
+				}
 			}
 			if row.WeeklyPercent != nil {
 				pct := int(*row.WeeklyPercent + 0.5)
 				if pct > worst {
 					worst = pct
 				}
-				entry := fmt.Sprintf("7d %d%%", pct)
-				if row.WeeklyResetAt > 0 && now.Before(time.UnixMilli(row.WeeklyResetAt)) {
-					entry += " (" + formatAgyDuration(int(time.UnixMilli(row.WeeklyResetAt).Sub(now).Seconds())) + ")"
+				if pct > 0 {
+					entry := fmt.Sprintf("7d %d%%", pct)
+					if row.WeeklyResetAt > 0 && now.Before(time.UnixMilli(row.WeeklyResetAt)) {
+						entry += " (" + formatAgyDuration(int(time.UnixMilli(row.WeeklyResetAt).Sub(now).Seconds())) + ")"
+					}
+					parts = append(parts, entry)
 				}
-				parts = append(parts, entry)
 			}
 		}
 		icon := "✅"
 		if worst >= 90 {
 			icon = "⏳"
 		}
-		summary := "ready (0%)"
+		summary := "ready"
 		if len(parts) > 0 {
 			summary = strings.Join(parts, " · ")
 		}
-		lines = append(lines, fmt.Sprintf("%s %s/%s — %s", icon, label, display, summary))
+		rows = append(rows, acctRow{icon: icon, name: name, summary: summary})
 	}
-	if len(lines) == 1 {
+	if len(rows) == 0 {
 		return ""
+	}
+	var lines []string
+	lines = append(lines, "🔑 Accounts")
+	for _, r := range rows {
+		lines = append(lines, fmt.Sprintf("%s %-*s  %s", r.icon, maxName, r.name, r.summary))
 	}
 	return strings.Join(lines, "\n")
 }
