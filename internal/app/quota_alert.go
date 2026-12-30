@@ -3,50 +3,50 @@ package app
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/permgps/herdr-telegram-agents/internal/domain"
 )
 
-const quotaAlertCooldown = 10 * time.Minute
+const (
+	quotaAlertCooldown  = 10 * time.Minute
+	quotaAlertThreshold = 90
+)
 
-var quotaErrorPhrases = []string{
-	"quota exceeded",
-	"out of quota",
-	"usage limit",
-	"rate limit",
-	"rate_limit",
-	"resource_exhausted",
-	"too many requests",
-	"limit reached",
-	"hit your limit",
-	"quota exhausted",
-}
+var quotaPctRe = regexp.MustCompile(`(\d{1,3})%`)
 
-func looksLikeQuotaError(text string) bool {
-	low := strings.ToLower(text)
-	for _, phrase := range quotaErrorPhrases {
-		if strings.Contains(low, phrase) {
-			return true
+// maxQuotaPercent extracts the highest percentage (0-100) from a quota
+// summary line like "🔑 5h 92% (15m) · 7d 20% (13h23m)".
+func maxQuotaPercent(summary string) int {
+	maxPct := 0
+	for _, m := range quotaPctRe.FindAllStringSubmatch(summary, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > maxPct {
+			maxPct = n
 		}
 	}
-	return false
+	return maxPct
 }
 
-// checkQuotaAlert inspects a posted reply/screen for quota or rate-limit
-// errors and pings General with a one-tap Switch button (throttled per kind).
-// Long formatted replies are skipped so normal prose mentioning rate limits
-// does not false-positive.
-func (o *outbound) checkQuotaAlert(ctx context.Context, agent domain.Agent, formatted bool, text string) {
-	if formatted && len(text) > 250 {
-		return
-	}
-	if !looksLikeQuotaError(text) {
+// checkQuotaAlert pings General with a one-tap Switch button whenever the
+// agent's reported quota usage reaches or exceeds quotaAlertThreshold (90%),
+// throttled to once per quotaAlertCooldown per agent kind.
+func (o *outbound) checkQuotaAlert(ctx context.Context, agent domain.Agent) {
+	if o.quota == nil {
 		return
 	}
 	kind := strings.ToLower(strings.TrimSpace(agent.Kind))
 	if kind == "" {
+		return
+	}
+	summary := o.quota.PlainFooter(ctx, kind)
+	if summary == "" {
+		return
+	}
+	pct := maxQuotaPercent(summary)
+	if pct < quotaAlertThreshold {
 		return
 	}
 	if o.lastQuotaAlert == nil {
@@ -59,7 +59,7 @@ func (o *outbound) checkQuotaAlert(ctx context.Context, agent domain.Agent, form
 	o.lastQuotaAlert[kind] = now
 	_, _ = o.tg.Send(ctx, domain.Outgoing{
 		ThreadID: 0,
-		Text:     fmt.Sprintf("⚠️ %s (%s) looks like it hit a quota/rate limit.", agent.Label(), kind),
+		Text:     fmt.Sprintf("⚠️ %s quota is at %d%% (%s)", kind, pct, summary),
 		Notify:   true,
 		Buttons: []domain.Button{
 			{Text: fmt.Sprintf("🔄 Switch %s account", kind), Data: switchPick + kind, Row: 1},
