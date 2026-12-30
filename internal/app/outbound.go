@@ -115,6 +115,8 @@ type outbound struct {
 	usage *usageTracker
 	// quota appends provider quota usage to done message footers when enabled.
 	quota *Quota
+	// lastQuotaAlert throttles quota-limit alerts in General per agent kind.
+	lastQuotaAlert map[string]time.Time
 }
 
 // unreadableState is one agent's streak, see outbound.unreadable.
@@ -819,6 +821,7 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 		return o.sendFailed(key, err)
 	}
 	o.lastPosted[key] = hash
+	o.checkQuotaAlert(ctx, agent, text)
 	if status == domain.StatusDone {
 		o.usage.Record(entry.ThreadID, agent.Label(), reply.Meta)
 		if mode == domain.DoneFormatted {
