@@ -810,6 +810,18 @@ func (o *outbound) fire(ctx context.Context, key domain.Key, force, idleCompleti
 		out.Buttons = quickDoneButtons()
 	}
 	o.clearWorkingStatus(ctx, key)
+	// When the turn was triggered directly in the CLI (not from Telegram) and
+	// the transcript captured the user's prompt, echo it right before the reply.
+	if status == domain.StatusDone && (!hasTurn || t.messageID == 0) && reply.UserPrompt != "" {
+		prompt := reply.UserPrompt
+		if len([]rune(prompt)) > 500 {
+			prompt = string([]rune(prompt)[:499]) + "…"
+		}
+		_, _ = o.tg.Send(ctx, domain.Outgoing{
+			ThreadID: entry.ThreadID,
+			Text:     "💬 " + prompt,
+		})
+	}
 	// With the pager the topic post stays silent and the ring comes from
 	// the bot's private chat, so a muted group still rings exactly once.
 	paged := notify && status == domain.StatusBlocked && o.paging()

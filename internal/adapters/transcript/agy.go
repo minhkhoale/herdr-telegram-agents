@@ -153,7 +153,7 @@ func (r *AgyReader) readTranscript(ctx context.Context, root *os.Root, rel, labe
 		return domain.Reply{}, err
 	}
 	defer f.Close()
-	text, meta, stats, err := agyLastReplyFrom(f, info.Size(), r.maxScan)
+	text, userPrompt, meta, stats, err := agyLastReplyFrom(f, info.Size(), r.maxScan)
 	if errors.Is(err, domain.ErrReplyPending) {
 		r.log.Debug("agy reply pending", slog.String("pane", pane), slog.String("file", label),
 			slog.String("reason", err.Error()))
@@ -177,7 +177,7 @@ func (r *AgyReader) readTranscript(ctx context.Context, root *os.Root, rel, labe
 	r.log.Debug("agy reply found", slog.String("pane", pane), slog.String("file", label),
 		slog.Int("lines", stats.lines), slog.Int64("bytes", stats.bytes), slog.Int("skipped_json", stats.skipped),
 		slog.Int("chars", len(text)), slog.Int64("age_ms", age.Milliseconds()))
-	return domain.Reply{Text: text, Source: "agy transcript", Age: age, Written: written, Meta: meta}, nil
+	return domain.Reply{Text: text, UserPrompt: userPrompt, Source: "agy transcript", Age: age, Written: written, Meta: meta}, nil
 }
 
 // openAgyTranscript opens a transcript below root through openRegular, so
@@ -216,23 +216,23 @@ func (r agyRecord) hasToolCalls() bool {
 // the budget or the file runs out after the answer was found, the answer
 // is returned with partial meta. Model and edited files are not recorded
 // in the transcript and stay empty.
-func agyLastReplyFrom(f io.ReaderAt, size, budget int64) (string, domain.TurnMeta, scanStats, error) {
+func agyLastReplyFrom(f io.ReaderAt, size, budget int64) (string, string, domain.TurnMeta, scanStats, error) {
 	f = codexReadAt{f}
 	var stats scanStats
 	var meta domain.TurnMeta
 	if size == 0 {
-		return "", meta, stats, errAgyNoRecord
+		return "", "", meta, stats, errAgyNoRecord
 	}
 	// A record Antigravity is still writing has no newline yet: walking
 	// past it would answer with an older step.
 	var last [1]byte
 	if _, err := f.ReadAt(last[:], size-1); err != nil && !errors.Is(err, io.EOF) {
-		return "", meta, stats, fmt.Errorf("%w: the agy transcript could not be read", domain.ErrNoReply)
+		return "", "", meta, stats, fmt.Errorf("%w: the agy transcript could not be read", domain.ErrNoReply)
 	}
 	if last[0] != '\n' {
-		return "", meta, stats, fmt.Errorf("%w: the agy transcript ends mid-record", domain.ErrReplyPending)
+		return "", "", meta, stats, fmt.Errorf("%w: the agy transcript ends mid-record", domain.ErrReplyPending)
 	}
-	var text string
+	var text, userPrompt string
 	visit := func(line []byte) error {
 		stats.lines++
 		line = bytes.TrimSpace(line)
@@ -255,6 +255,7 @@ func agyLastReplyFrom(f io.ReaderAt, size, budget int64) (string, domain.TurnMet
 		if text != "" {
 			if rec.Type == "USER_INPUT" {
 				meta.Started = parseStamp(rec.CreatedAt)
+				userPrompt = extractAgyUserPrompt(rec.Content)
 				return errStop
 			}
 			return nil
@@ -282,16 +283,29 @@ func agyLastReplyFrom(f io.ReaderAt, size, budget int64) (string, domain.TurnMet
 	stats.bytes = bytesRead
 	switch {
 	case errors.Is(err, errStop):
-		return text, meta, stats, nil
+		return text, userPrompt, meta, stats, nil
 	case text != "":
 		// The prompt is beyond the budget, the file start or a read
 		// failure: the answer found is worth more than the missing start.
 		stats.readErr = err
-		return text, meta, stats, nil
+		return text, userPrompt, meta, stats, nil
 	case err != nil:
-		return "", domain.TurnMeta{}, stats, err
+		return "", "", domain.TurnMeta{}, stats, err
 	case bytesRead >= budget && size > budget:
-		return "", domain.TurnMeta{}, stats, fmt.Errorf("%w: no agy record within the last %d bytes", domain.ErrNoReply, budget)
+		return "", "", domain.TurnMeta{}, stats, fmt.Errorf("%w: no agy record within the last %d bytes", domain.ErrNoReply, budget)
 	}
-	return "", domain.TurnMeta{}, stats, errAgyNoRecord
+	return "", "", domain.TurnMeta{}, stats, errAgyNoRecord
+}
+
+func extractAgyUserPrompt(raw string) string {
+	const openTag = "<USER_REQUEST>"
+	const closeTag = "</USER_REQUEST>"
+	if start := strings.Index(raw, openTag); start >= 0 {
+		rest := raw[start+len(openTag):]
+		if end := strings.Index(rest, closeTag); end >= 0 {
+			return strings.TrimSpace(rest[:end])
+		}
+		return strings.TrimSpace(rest)
+	}
+	return strings.TrimSpace(raw)
 }

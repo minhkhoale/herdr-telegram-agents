@@ -91,11 +91,12 @@ const (
 // the turn started belongs to an earlier turn. Meta is what the transcript
 // says about the turn that produced Text; every field may be empty.
 type Reply struct {
-	Text    string
-	Source  string
-	Age     time.Duration
-	Written time.Time
-	Meta    TurnMeta
+	Text       string
+	UserPrompt string
+	Source     string
+	Age        time.Duration
+	Written    time.Time
+	Meta       TurnMeta
 }
 
 // TurnMeta is what an agent's transcript records about one turn: the
