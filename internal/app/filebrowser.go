@@ -297,7 +297,13 @@ func (st *fileBrowserState) render() (string, []domain.Button) {
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		if e.IsDir() {
+		isDir := e.IsDir()
+		if !isDir && e.Type()&os.ModeSymlink != 0 {
+			if info, err := os.Stat(filepath.Join(st.dir, name)); err == nil && info.IsDir() {
+				isDir = true
+			}
+		}
+		if isDir {
 			dirs = append(dirs, name+"/")
 		} else {
 			files = append(files, name)
