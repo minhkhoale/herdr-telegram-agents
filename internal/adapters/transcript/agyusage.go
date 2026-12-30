@@ -3,9 +3,11 @@ package transcript
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -112,6 +114,27 @@ func RecordAgyAccount(stateDir, email string, rawQuota json.RawMessage, now time
 	if os.WriteFile(tmp, append(data, '\n'), 0o600) == nil {
 		_ = os.Rename(tmp, p)
 	}
+}
+
+// RefreshOpenCodexQuota runs `ocx account refresh google-antigravity` (when
+// ocx is installed) with a short timeout so provider-account-quota-cache.json
+// is up to date before /accounts reads it.
+func RefreshOpenCodexQuota(ctx context.Context) {
+	ocxPath, err := exec.LookPath("ocx")
+	if err != nil {
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			matches, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "ocx"))
+			if len(matches) > 0 {
+				ocxPath = matches[len(matches)-1]
+			}
+		}
+	}
+	if ocxPath == "" {
+		return
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(runCtx, ocxPath, "account", "refresh", "google-antigravity").Run()
 }
 
 // FormatAgyAccounts returns a live multi-account availability summary using

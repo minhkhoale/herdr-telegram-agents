@@ -535,7 +535,7 @@ func ParseCommand(text, botUsername string) Command {
 		return bareCommand(CmdResume, word, args)
 	case "code":
 		return Command{Kind: CmdCode, Text: strings.TrimSpace(rest)}
-	case "accounts":
+	case "account", "accounts":
 		return bareCommand(CmdAccounts, word, args)
 	case "observers":
 		return parseObservers(args)

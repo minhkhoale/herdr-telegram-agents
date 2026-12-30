@@ -415,6 +415,7 @@ func (i *inbound) HandleTopic(ctx context.Context, msg domain.TopicMessage) erro
 	case domain.CmdSwitch, domain.CmdResume, domain.CmdCode:
 		return i.reply(ctx, msg.ThreadID, msg.MessageID, "/switch, /code, and /resume work in General")
 	case domain.CmdAccounts:
+		transcript.RefreshOpenCodexQuota(ctx)
 		return i.reply(ctx, msg.ThreadID, msg.MessageID, transcript.FormatAgyAccounts(i.clock.Now()))
 	case domain.CmdSh:
 		return i.runShellCommand(ctx, msg.ThreadID, msg.MessageID, agent.Cwd, cmd.Text)
@@ -803,6 +804,7 @@ func (i *inbound) HandleGeneral(ctx context.Context, cmd domain.GeneralCommand) 
 	case domain.CmdCode:
 		return i.sendSwitchCode(ctx, cmd, parsed.Text)
 	case domain.CmdAccounts:
+		transcript.RefreshOpenCodexQuota(ctx)
 		return i.reply(ctx, 0, cmd.MessageID, transcript.FormatAgyAccounts(i.clock.Now()))
 	case domain.CmdSh:
 		return i.runShellCommand(ctx, 0, cmd.MessageID, "", parsed.Text)
