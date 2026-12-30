@@ -73,20 +73,87 @@ func renderMarkdown(part string) string {
 	var out []string
 	for _, b := range mdBlocks(strings.ReplaceAll(part, "\r\n", "\n")) {
 		switch b.kind {
-		case "code", "table":
+		case "code":
 			if strings.TrimSpace(b.body) == "" {
 				continue // an empty block renders as an empty <pre>; skip it
 			}
 			lang := "plaintext"
-			if f := strings.Fields(b.info); b.kind == "code" && len(f) > 0 && mdLang.MatchString(f[0]) {
+			if f := strings.Fields(b.info); len(f) > 0 && mdLang.MatchString(f[0]) {
 				lang = f[0]
 			}
 			out = append(out, `<pre><code class="language-`+lang+`">`+htmlEscaper.Replace(b.body)+"</code></pre>")
+		case "table":
+			if strings.TrimSpace(b.body) == "" {
+				continue
+			}
+			out = append(out, renderTable(b.body))
 		default:
 			out = append(out, renderInline(b.body))
 		}
 	}
 	return strings.Trim(strings.Join(out, "\n"), "\n")
+}
+
+// renderTable keeps narrow tables (<=3 columns and <=60 chars wide) as
+// monospaced <pre> blocks, and converts wide tables into mobile-friendly
+// per-row cards with full inline Markdown and LaTeX math rendering.
+func renderTable(body string) string {
+	lines := strings.Split(body, "\n")
+	if len(lines) < 3 {
+		return `<pre><code class="language-plaintext">` + htmlEscaper.Replace(body) + "</code></pre>"
+	}
+	headers := splitTableRow(lines[0])
+	maxLen := 0
+	for _, ln := range lines {
+		if len(ln) > maxLen {
+			maxLen = len(ln)
+		}
+	}
+	if len(headers) <= 3 && maxLen <= 60 {
+		return `<pre><code class="language-plaintext">` + htmlEscaper.Replace(body) + "</code></pre>"
+	}
+	renderedHeaders := make([]string, len(headers))
+	for i, h := range headers {
+		renderedHeaders[i] = renderInline(h)
+	}
+	var cards []string
+	for _, ln := range lines[2:] {
+		cells := splitTableRow(ln)
+		if len(cells) == 0 {
+			continue
+		}
+		var card []string
+		title := strings.TrimSpace(cells[0])
+		if title != "" {
+			card = append(card, "<b>"+mdBoldTag.ReplaceAllString(renderInline(title), "")+"</b>")
+		}
+		for c := 1; c < len(cells) && c < len(renderedHeaders); c++ {
+			val := strings.TrimSpace(cells[c])
+			if val == "" || val == "—" || val == "-" || val == "–" {
+				continue
+			}
+			card = append(card, "• "+renderedHeaders[c]+": "+renderInline(val))
+		}
+		if len(card) > 0 {
+			cards = append(cards, strings.Join(card, "\n"))
+		}
+	}
+	if len(cards) == 0 {
+		return `<pre><code class="language-plaintext">` + htmlEscaper.Replace(body) + "</code></pre>"
+	}
+	return strings.Join(cards, "\n\n")
+}
+
+func splitTableRow(line string) []string {
+	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "|")
+	line = strings.TrimSuffix(line, "|")
+	raw := strings.Split(line, "|")
+	out := make([]string, len(raw))
+	for i, cell := range raw {
+		out[i] = strings.TrimSpace(cell)
+	}
+	return out
 }
 
 // mdBlocks splits Markdown into code, table and text runs. A fence without

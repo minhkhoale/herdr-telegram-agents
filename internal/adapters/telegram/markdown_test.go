@@ -53,6 +53,7 @@ func TestRenderMarkdown(t *testing.T) {
 		{"tilde fence", "~~~sh\nls\n~~~", `<pre><code class="language-sh">ls</code></pre>`},
 		{"unclosed fence", "```\nx\ny", "<pre><code class=\"language-plaintext\">x\ny</code></pre>"},
 		{"table", "| a | b |\n|---|---|\n| 1 | 2 |", "<pre><code class=\"language-plaintext\">| a | b |\n|---|---|\n| 1 | 2 |</code></pre>"},
+		{"wide table becomes cards", "| Method | `A` | `B` | `C` |\n|---|---|---|---|\n| `DIME` | **19.1** | — | $n=4$ |", "<b><code>DIME</code></b>\n• <code>A</code>: <b>19.1</b>\n• <code>C</code>: n=4"},
 		{"blank lines kept", "a\n\nb", "a\n\nb"},
 		{"edges trimmed", "\n\na\n\n", "a"},
 	}
