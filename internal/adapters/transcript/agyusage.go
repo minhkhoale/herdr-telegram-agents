@@ -116,25 +116,65 @@ func RecordAgyAccount(stateDir, email string, rawQuota json.RawMessage, now time
 	}
 }
 
+func ocxPathLookup() string {
+	if p, err := exec.LookPath("ocx"); err == nil {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if matches, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "ocx")); len(matches) > 0 {
+			return matches[len(matches)-1]
+		}
+	}
+	return ""
+}
+
 // RefreshOpenCodexQuota runs `ocx account refresh google-antigravity` (when
 // ocx is installed) with a short timeout so provider-account-quota-cache.json
 // is up to date before /accounts reads it.
 func RefreshOpenCodexQuota(ctx context.Context) {
-	ocxPath, err := exec.LookPath("ocx")
-	if err != nil {
-		if home, hErr := os.UserHomeDir(); hErr == nil {
-			matches, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "ocx"))
-			if len(matches) > 0 {
-				ocxPath = matches[len(matches)-1]
-			}
-		}
-	}
+	ocxPath := ocxPathLookup()
 	if ocxPath == "" {
 		return
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_ = exec.CommandContext(runCtx, ocxPath, "account", "refresh", "google-antigravity").Run()
+}
+
+func ocxAccountLabels() map[string]string {
+	ocxPath := ocxPathLookup()
+	if ocxPath == "" {
+		return nil
+	}
+	labels := map[string]string{}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, prov := range []string{"google-antigravity", "anthropic"} {
+		out, err := exec.CommandContext(ctx, ocxPath, "account", "list", prov, "--json").Output()
+		if err != nil {
+			continue
+		}
+		var resp struct {
+			Accounts []struct {
+				ID    string `json:"id"`
+				Label string `json:"label"`
+				Email string `json:"email"`
+			} `json:"accounts"`
+		}
+		if json.Unmarshal(out, &resp) != nil {
+			continue
+		}
+		for _, a := range resp.Accounts {
+			name := strings.TrimSpace(a.Label)
+			if name == "" {
+				name = strings.TrimSpace(a.Email)
+			}
+			if a.ID != "" && name != "" {
+				labels[prov+"\x00"+a.ID] = name
+			}
+		}
+	}
+	return labels
 }
 
 // FormatAgyAccounts returns a live multi-account availability summary using
@@ -191,13 +231,19 @@ func formatOpenCodexAccounts(now time.Time) string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	labels := ocxAccountLabels()
 	var lines []string
 	lines = append(lines, "🔑 OpenCodex accounts:")
 	for _, k := range keys {
 		row := cache.Rows[k]
 		prov, acct, _ := strings.Cut(k, "\x00")
-		if len(acct) > 8 {
-			acct = acct[:8]
+		shortID := acct
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
+		display := shortID
+		if lbl := labels[k]; lbl != "" {
+			display = lbl + " (" + shortID + ")"
 		}
 		label := prov
 		if prov == "google-antigravity" {
@@ -251,7 +297,7 @@ func formatOpenCodexAccounts(now time.Time) string {
 		if len(parts) > 0 {
 			summary = strings.Join(parts, " · ")
 		}
-		lines = append(lines, fmt.Sprintf("%s %s/%s — %s", icon, label, acct, summary))
+		lines = append(lines, fmt.Sprintf("%s %s/%s — %s", icon, label, display, summary))
 	}
 	if len(lines) == 1 {
 		return ""
