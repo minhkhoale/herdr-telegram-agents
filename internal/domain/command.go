@@ -84,6 +84,8 @@ const (
 	CmdResume CommandKind = "resume"
 	// CmdCode sends an OAuth auth code to the active /switch anchor pane (General only).
 	CmdCode CommandKind = "code"
+	// CmdAccounts shows all tracked Gemini/agy accounts and their live reset status.
+	CmdAccounts CommandKind = "accounts"
 )
 
 // Key names the control commands send through agent.send_keys.
@@ -533,6 +535,8 @@ func ParseCommand(text, botUsername string) Command {
 		return bareCommand(CmdResume, word, args)
 	case "code":
 		return Command{Kind: CmdCode, Text: strings.TrimSpace(rest)}
+	case "accounts":
+		return bareCommand(CmdAccounts, word, args)
 	case "observers":
 		return parseObservers(args)
 	}

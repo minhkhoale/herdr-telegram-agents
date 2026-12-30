@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/permgps/herdr-telegram-agents/internal/adapters/transcript"
 	"github.com/permgps/herdr-telegram-agents/internal/domain"
 )
 
@@ -57,9 +58,15 @@ func (o *outbound) checkQuotaAlert(ctx context.Context, agent domain.Agent) {
 		return
 	}
 	o.lastQuotaAlert[kind] = now
+	alertText := fmt.Sprintf("⚠️ %s quota is at %d%% (%s)", kind, pct, summary)
+	if kind == "agy" {
+		if accs := transcript.FormatAgyAccounts(now); accs != "" {
+			alertText += "\n\n" + accs
+		}
+	}
 	_, _ = o.tg.Send(ctx, domain.Outgoing{
 		ThreadID: 0,
-		Text:     fmt.Sprintf("⚠️ %s quota is at %d%% (%s)", kind, pct, summary),
+		Text:     alertText,
 		Notify:   true,
 		Buttons: []domain.Button{
 			{Text: fmt.Sprintf("🔄 Switch %s account", kind), Data: switchPick + kind, Row: 1},

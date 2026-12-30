@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/permgps/herdr-telegram-agents/internal/adapters/transcript"
 	"github.com/permgps/herdr-telegram-agents/internal/domain"
 )
 
@@ -413,6 +414,8 @@ func (i *inbound) HandleTopic(ctx context.Context, msg domain.TopicMessage) erro
 		return i.runPS(ctx, msg.ThreadID, msg.MessageID, key.PaneID, agent.Cwd)
 	case domain.CmdSwitch, domain.CmdResume, domain.CmdCode:
 		return i.reply(ctx, msg.ThreadID, msg.MessageID, "/switch, /code, and /resume work in General")
+	case domain.CmdAccounts:
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, transcript.FormatAgyAccounts(i.clock.Now()))
 	case domain.CmdSh:
 		return i.runShellCommand(ctx, msg.ThreadID, msg.MessageID, agent.Cwd, cmd.Text)
 	case domain.CmdWatch:
@@ -799,6 +802,8 @@ func (i *inbound) HandleGeneral(ctx context.Context, cmd domain.GeneralCommand) 
 		return i.resumeOtherAgents(ctx, cmd.MessageID)
 	case domain.CmdCode:
 		return i.sendSwitchCode(ctx, cmd, parsed.Text)
+	case domain.CmdAccounts:
+		return i.reply(ctx, 0, cmd.MessageID, transcript.FormatAgyAccounts(i.clock.Now()))
 	case domain.CmdSh:
 		return i.runShellCommand(ctx, 0, cmd.MessageID, "", parsed.Text)
 	case domain.CmdWatch:

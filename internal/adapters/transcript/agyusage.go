@@ -22,6 +22,168 @@ type agyUsageFile struct {
 	ObservedAt time.Time                 `json:"observed_at"`
 }
 
+// AgyAccountBucket stores one quota window's last-seen usage and absolute reset time.
+type AgyAccountBucket struct {
+	UsedPct  int       `json:"used_pct"`
+	ResetsAt time.Time `json:"resets_at,omitempty"`
+}
+
+// AgyAccountRecord stores the last-seen quota snapshot for one Gemini account.
+type AgyAccountRecord struct {
+	Email      string                      `json:"email"`
+	ObservedAt time.Time                   `json:"observed_at"`
+	Buckets    map[string]AgyAccountBucket `json:"buckets"`
+}
+
+// AgyAccountsFile is the multi-account quota cache stored in agy-accounts.json.
+type AgyAccountsFile struct {
+	Active   string                      `json:"active"`
+	Accounts map[string]AgyAccountRecord `json:"accounts"`
+}
+
+func agyAccountsFilePath(stateDir string) string {
+	dir := strings.TrimSpace(stateDir)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("HERDR_PLUGIN_STATE_DIR"))
+	}
+	if dir == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(h, ".local", "state", "herdr", "plugins", "permgps.telegram-agents")
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "agy-accounts.json")
+}
+
+// RecordAgyAccount updates agy-accounts.json with the active account's quota
+// and absolute reset timestamps so availability can be tracked across switches.
+func RecordAgyAccount(stateDir, email string, rawQuota json.RawMessage, now time.Time) {
+	email = strings.TrimSpace(email)
+	if email == "" || len(rawQuota) <= 2 {
+		return
+	}
+	var quota map[string]agyStatusQuota
+	if json.Unmarshal(rawQuota, &quota) != nil || len(quota) == 0 {
+		return
+	}
+	p := agyAccountsFilePath(stateDir)
+	if p == "" {
+		return
+	}
+	var file AgyAccountsFile
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &file)
+	}
+	if file.Accounts == nil {
+		file.Accounts = map[string]AgyAccountRecord{}
+	}
+	buckets := make(map[string]AgyAccountBucket, len(quota))
+	for k, info := range quota {
+		if info.RemainingFraction == nil {
+			continue
+		}
+		usedPct := int((1.0-*info.RemainingFraction)*100 + 0.5)
+		if usedPct < 0 {
+			usedPct = 0
+		}
+		b := AgyAccountBucket{UsedPct: usedPct}
+		if info.ResetInSeconds != nil && *info.ResetInSeconds > 0 {
+			b.ResetsAt = now.Add(time.Duration(*info.ResetInSeconds) * time.Second)
+		}
+		buckets[k] = b
+	}
+	if len(buckets) == 0 {
+		return
+	}
+	file.Active = email
+	file.Accounts[email] = AgyAccountRecord{
+		Email:      email,
+		ObservedAt: now,
+		Buckets:    buckets,
+	}
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, append(data, '\n'), 0o600) == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+// FormatAgyAccounts returns a live multi-account availability summary using
+// stored reset timestamps so you can see which Gemini accounts have reset
+// without logging into them.
+func FormatAgyAccounts(now time.Time) string {
+	p := agyAccountsFilePath("")
+	if p == "" {
+		return "no Gemini accounts tracked yet"
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return "no Gemini accounts tracked yet"
+	}
+	var file AgyAccountsFile
+	if json.Unmarshal(raw, &file) != nil || len(file.Accounts) == 0 {
+		return "no Gemini accounts tracked yet"
+	}
+	emails := make([]string, 0, len(file.Accounts))
+	for email := range file.Accounts {
+		emails = append(emails, email)
+	}
+	sort.Strings(emails)
+	var lines []string
+	lines = append(lines, "🔑 Gemini accounts:")
+	for _, email := range emails {
+		rec := file.Accounts[email]
+		bKeys := make([]string, 0, len(rec.Buckets))
+		for k := range rec.Buckets {
+			bKeys = append(bKeys, k)
+		}
+		sort.Strings(bKeys)
+		var parts []string
+		worstActive := 0
+		for _, k := range bKeys {
+			b := rec.Buckets[k]
+			label := shortAgyBucket(k)
+			if !b.ResetsAt.IsZero() && !now.Before(b.ResetsAt) {
+				if b.UsedPct > 0 {
+					parts = append(parts, label+" reset")
+				}
+				continue
+			}
+			if b.UsedPct == 0 {
+				continue
+			}
+			if b.UsedPct > worstActive {
+				worstActive = b.UsedPct
+			}
+			entry := fmt.Sprintf("%s %d%%", label, b.UsedPct)
+			if !b.ResetsAt.IsZero() {
+				entry += " (" + formatAgyDuration(int(b.ResetsAt.Sub(now).Seconds())) + ")"
+			}
+			parts = append(parts, entry)
+		}
+		icon := "✅"
+		if worstActive >= 90 {
+			icon = "⏳"
+		}
+		tag := ""
+		if email == file.Active {
+			tag = " [active]"
+		}
+		summary := "ready"
+		if len(parts) > 0 {
+			summary = strings.Join(parts, " · ")
+		}
+		lines = append(lines, fmt.Sprintf("%s %s%s — %s", icon, email, tag, summary))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // EnsureAgyUsageTap wires `herdr-tg agy-usage-tap` into
 // ~/.gemini/antigravity-cli/settings.json if Antigravity is installed and not
 // already tapped, chaining before any existing statusLine command.
