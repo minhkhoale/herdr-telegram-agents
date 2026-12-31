@@ -43,6 +43,9 @@ const (
 	CmdStop CommandKind = "stop"
 	// CmdInterrupt sends Ctrl-C to the agent: a hard interrupt (topic only).
 	CmdInterrupt CommandKind = "interrupt"
+	// CmdRestart exits and relaunches the agent in its pane with its current
+	// session/conversation ID (topic only).
+	CmdRestart CommandKind = "restart"
 	// CmdClose closes the agent's pane after a confirmation (topic only).
 	CmdClose CommandKind = "close"
 	// CmdNew starts an agent in a new tab of a workspace (General only);
@@ -499,6 +502,8 @@ func ParseCommand(text, botUsername string) Command {
 		return bareCommand(CmdStop, word, args)
 	case "interrupt":
 		return bareCommand(CmdInterrupt, word, args)
+	case "restart":
+		return bareCommand(CmdRestart, word, args)
 	case "close":
 		return bareCommand(CmdClose, word, args)
 	case "new":

@@ -29,6 +29,7 @@ const helpText = `Commands
 /stats: session turn/token summary (topic or General)
 /stop: send esc to the agent (soft cancel of the running turn or dialog)
 /interrupt: send ctrl+c to the agent (hard interrupt)
+/restart: exit and relaunch this agent with its current conversation/session
 /close: close the agent's pane after a Yes/No confirmation
 /clear, /compact [instructions], /usage, /model [name], /models: typed into the agent as its own command while it is idle (/models is OpenCode's model picker); the screen after it is posted as a reply. On Claude Code /usage and a bare /model are closed with esc for you; other agents keep their picker open (choose with /keys, close with /stop) and your next plain message is held back once
 /status: this agent's status; in General, every agent with a link to its topic
@@ -193,8 +194,11 @@ type inbound struct {
 	paneProcesses func(context.Context, string) ([]int, error)
 	// agentSession looks up the session tuple (e.g. agy conversation UUID) for a pane.
 	agentSession func(context.Context, string) (domain.SessionTuple, error)
-	// switchAnchor remembers the pane used for /switch so /resume skips it.
+	// switchAnchor remembers the pane used for /switch.
 	switchAnchor string
+	// switchAnchorSession remembers the anchor pane's session/conversation ID
+	// captured before /logout so /resume can restore its previous conversation.
+	switchAnchorSession string
 	// switchKind remembers the agent kind being switched (agy, claude, codex).
 	switchKind string
 }
@@ -380,6 +384,9 @@ func (i *inbound) HandleTopic(ctx context.Context, msg domain.TopicMessage) erro
 	case domain.CmdInterrupt:
 		i.releasePicker(key, "interrupt")
 		return i.control(ctx, msg, key, "interrupt", domain.KeyInterrupt, interruptedReply)
+	case domain.CmdRestart:
+		i.releasePicker(key, "restart")
+		return i.restartTopicAgent(ctx, msg, key, agent)
 	case domain.CmdClose:
 		return i.askClose(ctx, msg, key, agent)
 	case domain.CmdScreen:
@@ -779,7 +786,7 @@ func (i *inbound) HandleGeneral(ctx context.Context, cmd domain.GeneralCommand) 
 		return i.reply(ctx, 0, cmd.MessageID, i.away(parsed.Away, cmd.FromID))
 	case domain.CmdHere:
 		return i.reply(ctx, 0, cmd.MessageID, i.here(cmd.FromID))
-	case domain.CmdStop, domain.CmdInterrupt, domain.CmdClose:
+	case domain.CmdStop, domain.CmdInterrupt, domain.CmdClose, domain.CmdRestart:
 		return i.reply(ctx, 0, cmd.MessageID, topicOnly)
 	case domain.CmdNew:
 		if parsed.Workspace == "" {

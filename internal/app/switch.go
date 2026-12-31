@@ -65,6 +65,12 @@ func (i *inbound) startSwitch(ctx context.Context, replyTo int, kind string) err
 	}
 	i.switchAnchor = anchor.Key.PaneID
 	i.switchKind = kind
+	i.switchAnchorSession = ""
+	if i.agentSession != nil {
+		if tup, err := i.agentSession(ctx, anchor.Key.PaneID); err == nil {
+			i.switchAnchorSession = tup.Value
+		}
+	}
 	if _, err := i.herdr.Prompt(ctx, anchor.Key.PaneID, "/logout"); err != nil {
 		return i.reply(ctx, 0, replyTo, "⚠️ /logout failed: "+failureReason(err))
 	}
@@ -107,7 +113,7 @@ func (i *inbound) startSwitch(ctx context.Context, replyTo int, kind string) err
 		Buttons: []domain.Button{
 			{Text: "⏎ Enter", Data: switchEnter, Row: 1},
 			{Text: "🔄 Refresh", Data: switchRefresh, Row: 1},
-			{Text: fmt.Sprintf("🔄 Resume all other %s agents", kind), Data: switchResume, Row: 2},
+			{Text: fmt.Sprintf("🔄 Resume all %s agents", kind), Data: switchResume, Row: 2},
 		},
 	}))
 }
@@ -205,8 +211,150 @@ func shellQuoteArg(s string) string {
 	return s
 }
 
-// resumeOtherAgents exits and relaunches every other idle pane of switchKind
-// with its existing conversation/session ID so it picks up the new credentials.
+var (
+	switchExitPollInterval = 250 * time.Millisecond
+	switchExitTimeout      = 4 * time.Second
+	switchForceExitTimeout = 6 * time.Second
+	switchShellSettleDelay = 300 * time.Millisecond
+	switchFallbackDelay    = 1500 * time.Millisecond
+)
+
+func isAgentProcess(args [][]byte, kind string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	want := strings.ToLower(kind)
+	if strings.ToLower(filepath.Base(string(args[0]))) == want {
+		return true
+	}
+	if len(args) > 1 && strings.ToLower(filepath.Base(string(args[1]))) == want {
+		return true
+	}
+	return false
+}
+
+// agentRunning reports whether a process matching kind is still running in paneID.
+// The second return value is false if the pane's process list could not be queried.
+func (i *inbound) agentRunning(ctx context.Context, paneID, kind string) (running bool, known bool) {
+	if i.paneProcesses == nil || paneID == "" {
+		return false, false
+	}
+	pids, err := i.paneProcesses(ctx, paneID)
+	if err != nil {
+		return false, false
+	}
+	for _, pid := range pids {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		args := bytes.Split(bytes.TrimRight(raw, "\x00"), []byte{0})
+		if isAgentProcess(args, kind) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// waitForAgentExit waits up to timeout until the agent process in paneID has
+// exited back to the shell so the relaunch command is typed into the shell
+// rather than the agent's chat input. Returns (false, nil) if the agent is
+// still running when timeout expires.
+func (i *inbound) waitForAgentExit(ctx context.Context, paneID, kind string, timeout time.Duration) (bool, error) {
+	if i.paneProcesses == nil || paneID == "" {
+		select {
+		case <-time.After(switchFallbackDelay):
+			return true, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(switchExitPollInterval)
+	defer ticker.Stop()
+
+	for {
+		running, known := i.agentRunning(ctx, paneID, kind)
+		if known && !running {
+			select {
+			case <-time.After(switchShellSettleDelay):
+				return true, nil
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-deadline.C:
+			return false, nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// restartAgentPane exits the running agent in paneID (sending /exit, with a
+// Ctrl-C fallback if it does not exit promptly) and relaunches it with its
+// existing CLI flags and conversation/session ID. If sessionOverride is
+// non-empty, it is used instead of querying agentSession.
+func (i *inbound) restartAgentPane(ctx context.Context, paneID, kind, sessionOverride string) error {
+	sessionID := sessionOverride
+	if sessionID == "" && i.agentSession != nil {
+		if tup, err := i.agentSession(ctx, paneID); err == nil {
+			sessionID = tup.Value
+		}
+	}
+	launch := i.resumeCommandFor(ctx, paneID, kind, sessionID)
+	if _, err := i.herdr.Prompt(ctx, paneID, "/exit"); err != nil {
+		return err
+	}
+	exited, err := i.waitForAgentExit(ctx, paneID, kind, switchExitTimeout)
+	if err != nil {
+		return err
+	}
+	if !exited {
+		// Fallback: send Ctrl-C twice to force-exit the agent before giving up.
+		_ = i.herdr.SendKeys(ctx, paneID, []string{"ctrl+c"})
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		_ = i.herdr.SendKeys(ctx, paneID, []string{"ctrl+c"})
+		exited, err = i.waitForAgentExit(ctx, paneID, kind, switchForceExitTimeout)
+		if err != nil {
+			return err
+		}
+		if !exited {
+			return fmt.Errorf("agent did not exit in time")
+		}
+	}
+	if err := i.herdr.SendText(ctx, paneID, launch); err != nil {
+		return err
+	}
+	return i.herdr.SendKeys(ctx, paneID, []string{"enter"})
+}
+
+// restartTopicAgent handles /restart inside an agent topic.
+func (i *inbound) restartTopicAgent(ctx context.Context, msg domain.TopicMessage, key domain.Key, agent domain.Agent) error {
+	kind := strings.ToLower(strings.TrimSpace(agent.Kind))
+	if kind == "" {
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, "⚠️ cannot determine agent kind to restart")
+	}
+	if err := i.restartAgentPane(ctx, key.PaneID, kind, ""); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return i.reply(ctx, msg.ThreadID, msg.MessageID, "⚠️ restart failed: "+failureReason(err))
+	}
+	return i.reply(ctx, msg.ThreadID, msg.MessageID, fmt.Sprintf("🔄 restarted %s", agent.Label()))
+}
+
+// resumeOtherAgents exits and relaunches every idle pane of switchKind
+// (including the anchor pane, using its pre-logout session ID) so all panes
+// pick up the new credentials and resume their previous conversations.
 func (i *inbound) resumeOtherAgents(ctx context.Context, replyTo int) error {
 	kind := i.switchKind
 	if kind == "" {
@@ -214,40 +362,27 @@ func (i *inbound) resumeOtherAgents(ctx context.Context, replyTo int) error {
 	}
 	resumed, busy, failed := 0, 0, 0
 	for _, a := range i.live() {
-		if !strings.EqualFold(a.Kind, kind) || a.Key.PaneID == i.switchAnchor {
+		if !strings.EqualFold(a.Kind, kind) {
 			continue
 		}
 		if a.Status == domain.StatusWorking || a.Status == domain.StatusBlocked {
 			busy++
 			continue
 		}
-		sessionID := ""
-		if i.agentSession != nil {
-			if tup, err := i.agentSession(ctx, a.Key.PaneID); err == nil {
-				sessionID = tup.Value
+		sessionOverride := ""
+		if a.Key.PaneID == i.switchAnchor {
+			sessionOverride = i.switchAnchorSession
+		}
+		if err := i.restartAgentPane(ctx, a.Key.PaneID, kind, sessionOverride); err != nil {
+			if ctx.Err() != nil {
+				return err
 			}
-		}
-		launch := i.resumeCommandFor(ctx, a.Key.PaneID, kind, sessionID)
-		if _, err := i.herdr.Prompt(ctx, a.Key.PaneID, "/exit"); err != nil {
-			failed++
-			continue
-		}
-		select {
-		case <-time.After(1500 * time.Millisecond):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if err := i.herdr.SendText(ctx, a.Key.PaneID, launch); err != nil {
-			failed++
-			continue
-		}
-		if err := i.herdr.SendKeys(ctx, a.Key.PaneID, []string{"enter"}); err != nil {
 			failed++
 			continue
 		}
 		resumed++
 	}
-	summary := fmt.Sprintf("🔄 resumed %d other %s agent(s)", resumed, kind)
+	summary := fmt.Sprintf("🔄 resumed %d %s agent(s)", resumed, kind)
 	if busy > 0 {
 		summary += fmt.Sprintf(" (%d busy, skipped)", busy)
 	}
@@ -294,7 +429,7 @@ func (i *inbound) sendSwitchCode(ctx context.Context, cmd domain.GeneralCommand,
 		ReplyTo:  cmd.MessageID,
 		Buttons: []domain.Button{
 			{Text: "🔄 Refresh", Data: switchRefresh, Row: 1},
-			{Text: fmt.Sprintf("🔄 Resume all other %s agents", kind), Data: switchResume, Row: 2},
+			{Text: fmt.Sprintf("🔄 Resume all %s agents", kind), Data: switchResume, Row: 2},
 		},
 	}))
 }
@@ -331,7 +466,7 @@ func (i *inbound) PressSwitch(ctx context.Context, ev domain.ButtonPressed) erro
 			buttons := []domain.Button{
 				{Text: "⏎ Enter", Data: switchEnter, Row: 1},
 				{Text: "🔄 Refresh", Data: switchRefresh, Row: 1},
-				{Text: fmt.Sprintf("🔄 Resume all other %s agents", kind), Data: switchResume, Row: 2},
+				{Text: fmt.Sprintf("🔄 Resume all %s agents", kind), Data: switchResume, Row: 2},
 			}
 			return i.tg.EditText(ctx, ev.MessageID, "<pre>"+strings.TrimSpace(sc.Text)+"</pre>", true, buttons)
 		}

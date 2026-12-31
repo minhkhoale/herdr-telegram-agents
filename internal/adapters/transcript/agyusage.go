@@ -128,25 +128,66 @@ func ocxPathLookup() string {
 	return ""
 }
 
-// RefreshOpenCodexQuota runs `ocx account refresh google-antigravity` (when
-// ocx is installed) with a short timeout so provider-account-quota-cache.json
-// is up to date before /accounts reads it.
+// RefreshOpenCodexQuota runs `ocx account list <provider> --quota --refresh --json`
+// for tracked providers (when ocx is installed) so provider-account-quota-cache.json
+// is refreshed for every account before /accounts reads it.
 func RefreshOpenCodexQuota(ctx context.Context) {
 	ocxPath := ocxPathLookup()
 	if ocxPath == "" {
 		return
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(runCtx, ocxPath, "account", "refresh", "google-antigravity").Run()
+	for _, prov := range []string{"google-antigravity", "anthropic"} {
+		_ = exec.CommandContext(runCtx, ocxPath, "account", "list", prov, "--quota", "--refresh", "--json").Run()
+	}
 }
 
-func ocxAccountLabels() map[string]string {
-	ocxPath := ocxPathLookup()
-	if ocxPath == "" {
+func ocxAuthEmails() map[string]string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".opencodex", "auth.json"))
+	if err != nil {
+		return nil
+	}
+	var auth map[string]struct {
+		Accounts []struct {
+			ID         string `json:"id"`
+			Credential struct {
+				Email string `json:"email"`
+				Label string `json:"label"`
+			} `json:"credential"`
+		} `json:"accounts"`
+	}
+	if json.Unmarshal(raw, &auth) != nil {
 		return nil
 	}
 	labels := map[string]string{}
+	for prov, entry := range auth {
+		for _, a := range entry.Accounts {
+			name := strings.TrimSpace(a.Credential.Email)
+			if name == "" {
+				name = strings.TrimSpace(a.Credential.Label)
+			}
+			if a.ID != "" && name != "" {
+				labels[prov+"\x00"+a.ID] = name
+			}
+		}
+	}
+	return labels
+}
+
+func ocxAccountLabels() map[string]string {
+	labels := ocxAuthEmails()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	ocxPath := ocxPathLookup()
+	if ocxPath == "" {
+		return labels
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for _, prov := range []string{"google-antigravity", "anthropic"} {
@@ -165,12 +206,16 @@ func ocxAccountLabels() map[string]string {
 			continue
 		}
 		for _, a := range resp.Accounts {
+			key := prov + "\x00" + a.ID
+			if _, exists := labels[key]; exists {
+				continue
+			}
 			name := strings.TrimSpace(a.Label)
 			if name == "" {
 				name = strings.TrimSpace(a.Email)
 			}
 			if a.ID != "" && name != "" {
-				labels[prov+"\x00"+a.ID] = name
+				labels[key] = name
 			}
 		}
 	}

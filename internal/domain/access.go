@@ -116,7 +116,7 @@ func ShareCommandAction(c Command) (ShareAction, bool) {
 		return ShareOverview, true
 	case CmdPrompt:
 		return SharePrompt, true
-	case CmdKeys, CmdStop, CmdInterrupt:
+	case CmdKeys, CmdStop, CmdInterrupt, CmdRestart:
 		return ShareKeys, true
 	case CmdForward:
 		return ShareForward, true
